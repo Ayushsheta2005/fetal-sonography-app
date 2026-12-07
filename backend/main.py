@@ -195,10 +195,9 @@ def calculate_doppler(data: DopplerInput):
         r.mca_psv_expected = FMFEngine.mca_psv_expected(data.ga_weeks)
         if r.mca_psv_expected:
             r.mca_psv_mom = data.mca_psv / r.mca_psv_expected
-            if r.mca_psv_mom < 1.0:
-                r.mca_anemia_category = "Normal"
-            elif r.mca_psv_mom < 1.29:
-                r.mca_anemia_category = "Borderline"
+            # Mari et al. (NEJM 2000) MoM cut-offs; below 1.29 MoM is normal.
+            if r.mca_psv_mom < 1.29:
+                r.mca_anemia_category = "Normal (No Anemia)"
             elif r.mca_psv_mom < 1.50:
                 r.mca_anemia_category = "Mild Anemia"
             elif r.mca_psv_mom < 1.55:
