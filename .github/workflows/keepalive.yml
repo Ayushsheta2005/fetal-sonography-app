@@ -1,0 +1,36 @@
+# Keeps the free-tier services awake:
+# - Render sleeps after 15 min idle -> ping /health so doctors don't wait ~60s.
+# - Supabase free projects pause after 7 days with no DB activity -> /db/stats
+#   runs real count queries against Postgres.
+# GitHub disables scheduled workflows after 60 days without repo activity, so
+# the daily run also re-enables this workflow via the API to reset that timer.
+name: keep-alive
+
+on:
+  schedule:
+    - cron: "*/14 * * * *"   # Render warm-up (GitHub may delay runs at busy times)
+    - cron: "17 3 * * *"     # daily: DB ping + workflow re-enable
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake Render backend
+        run: curl -fsS -m 120 --retry 3 --retry-delay 20 https://fetal-sonography-app.onrender.com/health
+
+      - name: Touch Supabase via backend
+        run: |
+          out=$(curl -sS -m 120 --retry 3 --retry-delay 20 https://fetal-sonography-app.onrender.com/db/stats)
+          echo "$out"
+          echo "$out" | grep -q '"total":[0-9]' || echo "::warning::DB not reachable from backend: $out"
+
+      - name: Reset GitHub's 60-day inactivity timer
+        if: github.event.schedule == '17 3 * * *' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"
