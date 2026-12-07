@@ -17,3 +17,6 @@ frontend/.eslintcache
 # OS Generated Files
 .DS_Store
 Thumbs.db
+
+# Patient report PDFs dropped in for review: never commit (public repo)
+*.pdf
