@@ -383,6 +383,21 @@ def get_recent_reports(limit: int = 50):
     except Exception as e:
         return {"reports": [], "error": str(e)}
 
+@app.get("/db/stats")
+def get_report_stats():
+    """Exact archive counts for the dashboard: all-time total and scans since midnight IST."""
+    if not db.ENABLED: return {"total": None, "today": None}
+    from datetime import datetime, timedelta, timezone
+    ist = timezone(timedelta(hours=5, minutes=30))
+    midnight_utc = datetime.now(ist).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    try:
+        return {
+            "total": db.count("scan_reports"),
+            "today": db.count("scan_reports", {"created_at": f"gte.{midnight_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}"}),
+        }
+    except Exception as e:
+        return {"total": None, "today": None, "error": str(e)}
+
 @app.get("/")
 @app.get("/health")
 def health_check():

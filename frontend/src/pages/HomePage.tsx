@@ -47,17 +47,17 @@ function timeAgo(isoStr: string) {
 export default function HomePage({ onNavigate }: HomePageProps) {
   const [reports, setReports] = useState<Report[]>([])
   const [loading, setLoading] = useState(true)
+  const [counts, setCounts] = useState<{ total: number | null; today: number | null }>({ total: null, today: null })
 
   useEffect(() => {
-    axios.get(`${API}/db/reports?limit=5`)
-      .then(r => setReports(r.data.reports || []))
-      .catch(() => {})
-      .finally(() => setLoading(false))
+    Promise.allSettled([
+      axios.get(`${API}/db/reports?limit=5`).then(r => setReports(r.data.reports || [])),
+      axios.get(`${API}/db/stats`).then(r => setCounts({ total: r.data.total ?? null, today: r.data.today ?? null })),
+    ]).finally(() => setLoading(false))
   }, [])
 
-  const today = new Date().toDateString()
-  const todayCount = reports.filter(r => new Date(r.created_at).toDateString() === today).length
-  const totalCount = reports.length
+  const todayCount = counts.today ?? '—'
+  const totalCount = counts.total ?? '—'
 
   const stats = [
     { icon: <Activity size={22} color="#38bdf8" />, label: 'Scans Today', value: loading ? '—' : todayCount, color: '#38bdf8' },

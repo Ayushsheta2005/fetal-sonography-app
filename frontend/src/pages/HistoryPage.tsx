@@ -15,6 +15,7 @@ interface Report {
 }
 
 const PAGE_SIZE = 10
+const FETCH_LIMIT = 200
 
 function gaLabel(days: number) {
   if (!days) return '—'
@@ -47,13 +48,14 @@ export default function HistoryPage() {
   const [gaMax, setGaMax] = useState('')
   const [page, setPage] = useState(1)
   const [regenLoading, setRegenLoading] = useState<string | null>(null)
+  const [dbTotal, setDbTotal] = useState<number | null>(null)
 
   const fetchReports = useCallback(() => {
     setLoading(true)
-    axios.get(`${API}/db/reports?limit=200`)
-      .then(r => setAllReports(r.data.reports || []))
-      .catch(() => {})
-      .finally(() => setLoading(false))
+    Promise.allSettled([
+      axios.get(`${API}/db/reports?limit=${FETCH_LIMIT}`).then(r => setAllReports(r.data.reports || [])),
+      axios.get(`${API}/db/stats`).then(r => setDbTotal(r.data.total ?? null)),
+    ]).finally(() => setLoading(false))
   }, [])
 
   useEffect(() => { fetchReports() }, [fetchReports])
@@ -133,7 +135,7 @@ export default function HistoryPage() {
               <FileText size={20} color="#a78bfa" /> Patient Scan History
             </h2>
             <div style={{ fontSize: 12, color: '#64748b' }}>
-              {loading ? 'Loading…' : `${filtered.length} record${filtered.length !== 1 ? 's' : ''} found · ${allReports.length} total in database`}
+              {loading ? 'Loading…' : `${filtered.length} record${filtered.length !== 1 ? 's' : ''} found · ${dbTotal !== null && dbTotal > allReports.length ? `searching newest ${allReports.length} of ${dbTotal}` : `${dbTotal ?? allReports.length} total`} in database`}
             </div>
           </div>
           <button
