@@ -147,6 +147,8 @@ class ReportInput(BaseModel):
     selected_graphs: Optional[dict] = {}
     soft_markers: Optional[dict] = {}
     soft_marker_custom: Optional[dict] = {}
+    # Print / don't-print choices per PDF section and row, e.g. {"dop.uta": false}
+    print: Optional[dict] = {}
     summary: Optional[str] = ""
     doctor_name: Optional[str] = ""
     reg_no: Optional[str] = ""

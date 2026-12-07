@@ -107,15 +107,15 @@ def doppler_status(param_key: str, value, ga_weeks: float) -> str:
     rng = f'5th–95th: {p5:.2f}–{p95:.2f}'
     if param_key in ('uma_pi', 'uta_pi', 'dv_piv'):           # high is abnormal
         if v > p95:
-            return f'<font color="{RED}"><b>⚠ Raised (&gt;95th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
+            return f'<font color="{RED}"><b>Raised (&gt;95th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
         return f'<font color="{GREEN}">Normal (≤95th centile)</font><br/><font size="7" color="{GREY}">{rng}</font>'
     if param_key == 'cpr':                                    # low is abnormal
         if v < p5:
-            return f'<font color="{RED}"><b>⚠ Low CPR (&lt;5th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
+            return f'<font color="{RED}"><b>Low CPR (&lt;5th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
         return f'<font color="{GREEN}">Normal CPR (≥5th centile)</font><br/><font size="7" color="{GREY}">{rng}</font>'
     # mca_pi: low is abnormal (brain sparing)
     if v < p5:
-        return f'<font color="{RED}"><b>⚠ Low (&lt;5th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
+        return f'<font color="{RED}"><b>Low (&lt;5th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
     return f'<font color="{GREEN}">Normal (≥5th centile)</font><br/><font size="7" color="{GREY}">{rng}</font>'
 
 
@@ -309,6 +309,91 @@ def format_anatomy_item(label: str, status: str, custom: dict, comments: list = 
             return f'<font name="ZapfDingbats" color="#0ea5e9" size=10>4</font> &nbsp;{core_name}: <font color="#0284c7"><b>{disp}</b></font>' + note_str
 
 
+# ── Print choices sent by the app as data['print'] ({key: bool}) ─────────────
+# Missing keys print, except the ones below (keep in sync with PRINT_DEFAULTS
+# in frontend/src/App.tsx).
+PRINT_DEFAULTS = {
+    'bio.unmeasured_means': False,
+    'growth.table': False,
+}
+
+
+def print_on(data: dict, key: str) -> bool:
+    prefs = data.get('print') or {}
+    return prefs.get(key, PRINT_DEFAULTS.get(key, True)) is not False
+
+
+DEFAULT_ANATOMY_SECTIONS = {
+    'Head': ['Falx seen', 'Skull Bones normal', 'Cavum Septum Pellucidum normal', 'Corpus Callosum seen', 'Choroid Plexus normal', 'Cerebellum/Vermis seen', 'Anterior & Posterior Horns normal', 'Thalamus & Third Ventricle normal', 'Sylvian Fissure seen', 'Lateral Ventricles', 'Nuchal Thickness', 'Cisterna Magna'],
+    'Face & Neck': ['Orbits normal', 'Nose normal', 'Jaw normal', 'Lips & Lip Line intact', 'Nasal Bone seen', 'Profile normal', 'Hard & Soft Palate intact', 'Lenses (Both Eyes) seen', 'Neck (No Hygroma) normal'],
+    'Thorax & Lungs': ['Right lung normal', 'Left lung normal', 'Diaphragm normal', 'Thymus seen', 'No Pleural Effusion / Mass normal', 'Thoracic Symmetry normal'],
+    'Heart & Circulation': ['FHM seen', 'Position leftside', 'Axis normal', '4 Chambers normal', 'Intraventricular Septum normal', 'Foramen Ovale seen', 'Mitral & Tricuspid Valves normal', 'Three-Vessel View (3VV) normal', 'Three-Vessel Trachea View (3VT) normal', 'Pulmonary Veins to LA seen', 'Regurgitation no'],
+    'Great Vessels & Outflow': ['LVOT normal', 'RVOT normal', 'Aortic Arch normal', 'Ductal Arch normal', 'Superior Vena Cava (SVC) normal', 'Inferior Vena Cava (IVC) normal'],
+    'Abdomen & Pelvis': ['Stomach/Situs normal', 'Kidney (Left) seen', 'Kidney (Right) seen', 'Bladder seen', 'Abdominal Wall normal', 'Bowel echogenicity normal', 'Gallbladder seen', 'Adrenal Glands normal', 'No Ascites / Mass normal'],
+    'Spine & Skeleton': ['Ossification Centres seen', 'Skin Line intact', 'Cervical & Thoracic Spine normal', 'Lumbar & Sacral Spine normal', 'Vertebral Alignment normal'],
+    'Extremities': ['12 Long Bones seen', 'Both Hands & Thumbs seen', 'Both Feet & Ankles seen', 'Pelvic Bones & Clavicles normal'],
+    'Umbilical Cord & Placenta': ['Cord Insertion normal', '3 Vessel Cord seen', 'Ductus Venosus flow normal', 'Amniotic Fluid echogenicity clear'],
+}
+
+
+def _ordinal(n: float) -> str:
+    n = int(round(n))
+    suffix = 'th' if 11 <= n % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+    return f'{n}{suffix}'
+
+
+def _structure_name(item: str) -> str:
+    return re.sub(r'\s+(seen|normal|intact|no|clear)$', '', item.strip(), flags=re.I)
+
+
+def auto_impression(data: dict) -> str:
+    """Default impression when the summary box is left empty, built only from
+    what was actually recorded (replaces a fixed 'all normal, cephalic' text)."""
+    parts = []
+    number = str(data.get('fetal_number') or 'SINGLE').strip().upper()
+    cardiac = str(data.get('cardiac_activity') or '').strip().upper()
+    pres = str(data.get('presentation') or '').strip().lower()
+    kind = 'Twin' if number.startswith('TWIN') else 'Triplet' if number.startswith('TRIPLET') else 'Single'
+    lead = f"{kind} {'live ' if cardiac == 'SEEN' else ''}intrauterine gestation"
+    if pres:
+        lead += f' in {pres} presentation'
+    parts.append(lead + '.')
+    if cardiac and cardiac != 'SEEN':
+        parts.append(f'Fetal cardiac activity: {cardiac.lower()}.')
+
+    efw = next((r for r in data.get('biometry', []) if r.get('param') == 'EFW'), None)
+    c = _num(str(efw.get('perc', '')).replace('%', '')) if efw else None
+    if efw and c is not None:
+        if c < 10:
+            parts.append(f'Estimated fetal weight {efw["meas"]} is below the 10th centile (small for gestational age); '
+                         'clinical correlation and a follow-up growth scan are advised.')
+        elif c > 90:
+            parts.append(f'Estimated fetal weight {efw["meas"]} is above the 90th centile (large for gestational age).')
+        else:
+            parts.append(f'Fetal growth is appropriate for gestational age (EFW {efw["meas"]}, {_ordinal(c)} centile).')
+
+    anat = data.get('anatomy') or {}
+    if anat and print_on(data, 'sec.anatomy'):
+        def bad(v):
+            v = str(v).lower()
+            return v == 'abnormal' or any(w in v for w in ('abnormal', 'cyst', 'defect', 'cpam'))
+        abn = [k for k, v in anat.items() if bad(v)]
+        unseen = [_structure_name(k) for k, v in anat.items() if str(v).lower() in ('not_seen', 'not seen')]
+        if abn:
+            parts.append('Finding(s) noted: ' + ', '.join(
+                _structure_name(k) + ('' if str(anat[k]).lower() == 'abnormal' else f' ({anat[k]})') for k in abn) + '.')
+        else:
+            parts.append('No obvious structural anomaly detected in the visualized structures.')
+        if unseen:
+            parts.append('Not visualized: ' + ', '.join(unseen) + '.')
+
+    sm = data.get('soft_markers') or {}
+    flagged = [k for k, v in sm.items() if not soft_marker_is_normal(k, v)]
+    if flagged:
+        parts.append('Aneuploidy soft marker(s) present: ' + ', '.join(flagged) + '.')
+    return ' '.join(parts)
+
+
 def generate_pdf(data: dict, output_path: str):
     doc = SimpleDocTemplate(
         output_path, pagesize=A4,
@@ -323,33 +408,40 @@ def generate_pdf(data: dict, output_path: str):
     story.append(Paragraph("COMPREHENSIVE ULTRASOUND ASSESSMENT", st['subtitle']))
     story.append(HRFlowable(width="100%", thickness=2, color=NAVY, spaceAfter=10))
 
-    # ── PATIENT DETAILS BLOCK ────────────────────────────────────────────────
-    ph_data = [
-        [Paragraph('<b>Patient Name:</b>', st['bold10']),
-         Paragraph(f'<b>{data.get("patient_name","").upper()}</b>', st['norm9']),
-         Paragraph('<b>Date:</b>', st['bold10']),
-         Paragraph(data.get('exam_date',''), st['norm9'])],
-        
-        [Paragraph('<b>Patient ID:</b>', st['bold10']),
-         Paragraph(data.get('patient_id',''), st['norm9']),
-         Paragraph('<b>GA (LMP):</b>', st['bold10']),
-         Paragraph(data.get('ga_lmp',''), st['norm9'])],
-        
-        [Paragraph('<b>Referring Doctor:</b>', st['bold10']),
-         Paragraph(data.get('referring_doctor','').upper(), st['norm9']),
-         Paragraph('<b>EDD (LMP):</b>', st['bold10']),
-         Paragraph(data.get('edd_lmp',''), st['norm9'])],
-        
-        [Paragraph('<b>Sonologist:</b>', st['bold10']),
-         Paragraph(data.get('doctor_name','').upper(), st['norm9']),
-         Paragraph('<b>GA (Scan):</b>', st['bold10']),
-         Paragraph(f'<b>{data.get("ga_scan","")}</b>', st['norm9'])],
+    # ── PRINT CHOICES & SECTION NUMBERING ────────────────────────────────────
+    def P(key: str) -> bool:
+        return print_on(data, key)
 
-        [Paragraph('', st['norm9']),
-         Paragraph('', st['norm9']),
-         Paragraph('<b>EDD (Scan):</b>', st['bold10']),
-         Paragraph(data.get('edd_scan',''), st['norm9'])],
-    ]
+    sec_counter = [0]
+
+    def banner(title: str):
+        sec_counter[0] += 1
+        return section_banner(f"{sec_counter[0]}. {title}", st)
+
+    def has(v) -> bool:
+        return v not in (None, '', '—', '-') and str(v).strip() not in ('', '—', 'None', 'nan')
+
+    TICK = '<font name="ZapfDingbats" color="#059669" size=10>4</font> &nbsp;'
+    CROSS = '<font name="ZapfDingbats" color="#dc2626" size=10>8</font> &nbsp;'
+
+    # ── PATIENT DETAILS BLOCK ────────────────────────────────────────────────
+    left = [('Patient Name:', f'<b>{data.get("patient_name","").upper()}</b>'),
+            ('Patient ID:', data.get('patient_id', ''))]
+    if P('pt.refdoc'):
+        left.append(('Referring Doctor:', data.get('referring_doctor', '').upper()))
+    left.append(('Sonologist:', data.get('doctor_name', '').upper()))
+    right = [('Date:', data.get('exam_date', ''))]
+    if P('pt.lmp'):
+        right += [('GA (LMP):', data.get('ga_lmp', '')), ('EDD (LMP):', data.get('edd_lmp', ''))]
+    right.append(('GA (Scan):', f'<b>{data.get("ga_scan","")}</b>'))
+    if P('pt.eddscan'):
+        right.append(('EDD (Scan):', data.get('edd_scan', '')))
+    ph_data = []
+    for i in range(max(len(left), len(right))):
+        l = left[i] if i < len(left) else ('', '')
+        r = right[i] if i < len(right) else ('', '')
+        ph_data.append([Paragraph(f'<b>{l[0]}</b>' if l[0] else '', st['bold10']), Paragraph(l[1], st['norm9']),
+                        Paragraph(f'<b>{r[0]}</b>' if r[0] else '', st['bold10']), Paragraph(r[1], st['norm9'])])
     t_ph = Table(ph_data, colWidths=[1.5*inch, 2.6*inch, 1.2*inch, 1.9*inch])
     t_ph.setStyle(TableStyle([
         ('VALIGN',(0,0),(-1,-1),'TOP'),
@@ -362,94 +454,90 @@ def generate_pdf(data: dict, output_path: str):
     story.append(t_ph)
     story.append(Spacer(1, 0.16 * inch))
 
-    # ── 1. FETAL DETAILS ─────────────────────────────────────────────────────
-    story.append(section_banner("1. FETAL DETAILS", st))
-    story.append(Spacer(1, 0.04 * inch))
-    fd_data = [
-        [Paragraph('<b>Fetal Number</b>', st['bold10']), Paragraph(data.get('fetal_number','SINGLE'), st['norm9']),
-         Paragraph('<b>Placenta Location</b>', st['bold10']), Paragraph(data.get('placenta','POST WALL'), st['norm9'])],
-        [Paragraph('<b>Cardiac Activity</b>', st['bold10']), Paragraph(f'<b>{data.get("cardiac_activity","SEEN")}</b>', st['norm9']),
-         Paragraph('<b>Liquor (AFI)</b>', st['bold10']), Paragraph(f"{data.get('liquor','NORMAL')}  {data.get('afi','')}".strip(), st['norm9'])],
-        [Paragraph('<b>Presentation</b>', st['bold10']), Paragraph(data.get('presentation','CEPHALIC'), st['norm9']),
-         Paragraph('<b>Myometrial Interface</b>', st['bold10']), Paragraph(f"Clearly Defined ({data.get('myometrial_interface','yes').title()})", st['norm9'])],
+    # ── FETAL DETAILS ────────────────────────────────────────────────────────
+    myo = str(data.get('myometrial_interface', 'yes')).lower()
+    myo_text = 'Clearly defined' if myo in ('yes', 'true', 'defined') else '<font color="#dc2626"><b>Indistinct (loss of clear zone)</b></font>'
+    fd_items = [
+        ('fd.number', 'Fetal Number', data.get('fetal_number', '')),
+        ('fd.placenta', 'Placenta Location', data.get('placenta', '')),
+        ('fd.cardiac', 'Cardiac Activity', f'<b>{data.get("cardiac_activity","")}</b>' if has(data.get('cardiac_activity')) else ''),
+        ('fd.liquor', 'Liquor (AFI)', f"{data.get('liquor','')}  {data.get('afi','')}".strip()),
+        ('fd.presentation', 'Presentation', data.get('presentation', '')),
+        ('fd.myometrial', 'Myometrial Interface', myo_text),
     ]
-    t_fd = Table(fd_data, colWidths=[1.6*inch, 2.0*inch, 1.6*inch, 2.0*inch])
-    t_fd.setStyle(TableStyle([
-        ('VALIGN',(0,0),(-1,-1),'MIDDLE'),
-        ('TOPPADDING',(0,0),(-1,-1),5),
-        ('BOTTOMPADDING',(0,0),(-1,-1),5),
-        ('LEFTPADDING',(0,0),(-1,-1),6),
-        ('GRID',(0,0),(-1,-1),0.5,BORDER_COLOR),
-        ('BACKGROUND',(0,0),(0,-1),LIGHT_BG),
-        ('BACKGROUND',(2,0),(2,-1),LIGHT_BG),
-    ]))
-    story.append(t_fd)
-    story.append(Spacer(1, 0.16 * inch))
+    fd_items = [(lbl, val) for key, lbl, val in fd_items if P(key) and has(val)]
+    if P('sec.fetal') and fd_items:
+        story.append(banner("FETAL DETAILS"))
+        story.append(Spacer(1, 0.04 * inch))
+        if len(fd_items) % 2:
+            fd_items.append(('', ''))
+        fd_data = []
+        for i in range(0, len(fd_items), 2):
+            (l1, v1), (l2, v2) = fd_items[i], fd_items[i + 1]
+            fd_data.append([Paragraph(f'<b>{l1}</b>', st['bold10']), Paragraph(str(v1), st['norm9']),
+                            Paragraph(f'<b>{l2}</b>' if l2 else '', st['bold10']), Paragraph(str(v2), st['norm9'])])
+        t_fd = Table(fd_data, colWidths=[1.6*inch, 2.0*inch, 1.6*inch, 2.0*inch])
+        t_fd.setStyle(TableStyle([
+            ('VALIGN',(0,0),(-1,-1),'MIDDLE'),
+            ('TOPPADDING',(0,0),(-1,-1),5),
+            ('BOTTOMPADDING',(0,0),(-1,-1),5),
+            ('LEFTPADDING',(0,0),(-1,-1),6),
+            ('GRID',(0,0),(-1,-1),0.5,BORDER_COLOR),
+            ('BACKGROUND',(0,0),(0,-1),LIGHT_BG),
+            ('BACKGROUND',(2,0),(2,-1),LIGHT_BG),
+        ]))
+        story.append(t_fd)
+        story.append(Spacer(1, 0.16 * inch))
 
-    # ── 2. FETAL BIOMETRY ────────────────────────────────────────────────────
-    story.append(section_banner("2. FETAL BIOMETRY & ESTIMATED WEIGHT", st))
-    story.append(Spacer(1, 0.04 * inch))
-    bm_rows = [[
-        Paragraph('<b>Parameter</b>', st['bold10']),
-        Paragraph('<b>Measurement</b>', st['bold10']),
-        Paragraph('<b>Percentile (FMF)</b>', st['bold10']),
-    ]]
-    for i, row in enumerate(data.get('biometry', [])):
-        if row.get('meas'):
-            perc_str = row.get('perc','')
-            # Highlight abnormal percentiles in red (<10% or >90%)
-            perc_display = perc_str
+    # ── FETAL BIOMETRY ───────────────────────────────────────────────────────
+    biometry = [r for r in data.get('biometry', []) if r.get('meas')]
+    if P('sec.biometry') and biometry:
+        story.append(banner("FETAL BIOMETRY & ESTIMATED WEIGHT"))
+        story.append(Spacer(1, 0.04 * inch))
+        bm_rows = [[
+            Paragraph('<b>Parameter</b>', st['bold10']),
+            Paragraph('<b>Measurement</b>', st['bold10']),
+            Paragraph('<b>Percentile (FMF)</b>', st['bold10']),
+        ]]
+        for row in biometry:
+            perc_str = row.get('perc', '')
+            perc_display = perc_str or '—'
             try:
-                p_val = float(perc_str.replace('%','').strip())
+                p_val = float(perc_str.replace('%', '').strip())
                 if p_val < 10.0 or p_val > 90.0:
                     perc_display = f'<font color="#dc2626"><b>{perc_str} (Abnormal)</b></font>'
             except Exception:
                 pass
-
-            param_label = f'<b>{row.get("param","")}</b>' if row.get("param") == "EFW" else row.get('param','')
-            meas_label  = f'<b>{row.get("meas","")}</b>' if row.get("param") == "EFW" else row.get('meas','')
+            is_efw = row.get("param") == "EFW"
             bm_rows.append([
-                Paragraph(param_label, st['norm9']),
-                Paragraph(meas_label, st['norm9']),
+                Paragraph(f'<b>{row.get("param","")}</b>' if is_efw else row.get('param', ''), st['norm9']),
+                Paragraph(f'<b>{row.get("meas","")}</b>' if is_efw else row.get('meas', ''), st['norm9']),
                 Paragraph(perc_display, st['norm9']),
             ])
-    t_bm = Table(bm_rows, colWidths=[2.4*inch, 2.4*inch, 2.4*inch])
-    t_bm_style = [
-        ('BACKGROUND',(0,0),(-1,0),HEADER_BG),
-        ('ALIGN',(1,0),(-1,-1),'CENTER'),
-        ('TOPPADDING',(0,0),(-1,-1),5),
-        ('BOTTOMPADDING',(0,0),(-1,-1),5),
-        ('LEFTPADDING',(0,0),(-1,-1),10),
-        ('GRID',(0,0),(-1,-1),0.5,BORDER_COLOR),
-    ]
-    for r_idx in range(1, len(bm_rows)):
-        if r_idx % 2 == 1:
-            t_bm_style.append(('BACKGROUND', (0, r_idx), (-1, r_idx), LIGHT_BG))
-    t_bm.setStyle(TableStyle(t_bm_style))
-    story.append(t_bm)
-    story.append(Spacer(1, 0.16 * inch))
+        t_bm = Table(bm_rows, colWidths=[2.4*inch, 2.4*inch, 2.4*inch])
+        t_bm_style = [
+            ('BACKGROUND',(0,0),(-1,0),HEADER_BG),
+            ('ALIGN',(1,0),(-1,-1),'CENTER'),
+            ('TOPPADDING',(0,0),(-1,-1),5),
+            ('BOTTOMPADDING',(0,0),(-1,-1),5),
+            ('LEFTPADDING',(0,0),(-1,-1),10),
+            ('GRID',(0,0),(-1,-1),0.5,BORDER_COLOR),
+        ]
+        for r_idx in range(1, len(bm_rows)):
+            if r_idx % 2 == 1:
+                t_bm_style.append(('BACKGROUND', (0, r_idx), (-1, r_idx), LIGHT_BG))
+        t_bm.setStyle(TableStyle(t_bm_style))
+        story.append(t_bm)
+        story.append(Spacer(1, 0.16 * inch))
 
-    # ── 3. FETAL ANATOMY CHECKLIST ───────────────────────────────────────────
-    story.append(section_banner("3. FETAL ANATOMY ASSESSMENT", st))
-    story.append(Spacer(1, 0.04 * inch))
-    
+    # ── FETAL ANATOMY CHECKLIST ──────────────────────────────────────────────
     custom = data.get('custom_measures', {})
     anatomy = data.get('anatomy', {})
     anatomy_comments = data.get('anatomy_comments', {})
     anatomy_sections = data.get('anatomy_sections', {})
 
     if not anatomy_sections or not isinstance(anatomy_sections, dict):
-        anatomy_sections = {
-            'Head': ['Falx seen', 'Skull Bones normal', 'Cavum Septum Pellucidum normal', 'Corpus Callosum seen', 'Choroid Plexus normal', 'Cerebellum/Vermis seen', 'Anterior & Posterior Horns normal', 'Thalamus & Third Ventricle normal', 'Sylvian Fissure seen', 'Lateral Ventricles', 'Nuchal Thickness', 'Cisterna Magna'],
-            'Face & Neck': ['Orbits normal', 'Nose normal', 'Jaw normal', 'Lips & Lip Line intact', 'Nasal Bone seen', 'Profile normal', 'Hard & Soft Palate intact', 'Lenses (Both Eyes) seen', 'Neck (No Hygroma) normal'],
-            'Thorax & Lungs': ['Right lung normal', 'Left lung normal', 'Diaphragm normal', 'Thymus seen', 'No Pleural Effusion / Mass normal', 'Thoracic Symmetry normal'],
-            'Heart & Circulation': ['FHM seen', 'Position leftside', 'Axis normal', '4 Chambers normal', 'Intraventricular Septum normal', 'Foramen Ovale seen', 'Mitral & Tricuspid Valves normal', 'Three-Vessel View (3VV) normal', 'Three-Vessel Trachea View (3VT) normal', 'Pulmonary Veins to LA seen', 'Regurgitation no'],
-            'Great Vessels & Outflow': ['LVOT normal', 'RVOT normal', 'Aortic Arch normal', 'Ductal Arch normal', 'Superior Vena Cava (SVC) normal', 'Inferior Vena Cava (IVC) normal'],
-            'Abdomen & Pelvis': ['Stomach/Situs normal', 'Kidney (Left) seen', 'Kidney (Right) seen', 'Bladder seen', 'Abdominal Wall normal', 'Bowel echogenicity normal', 'Gallbladder seen', 'Adrenal Glands normal', 'No Ascites / Mass normal'],
-            'Spine & Skeleton': ['Ossification Centres seen', 'Skin Line intact', 'Cervical & Thoracic Spine normal', 'Lumbar & Sacral Spine normal', 'Vertebral Alignment normal'],
-            'Extremities': ['12 Long Bones seen', 'Both Hands & Thumbs seen', 'Both Feet & Ankles seen', 'Pelvic Bones & Clavicles normal'],
-            'Umbilical Cord & Placenta': ['Cord Insertion normal', '3 Vessel Cord seen', 'Ductus Venosus flow normal', 'Amniotic Fluid echogenicity clear']
-        }
+        anatomy_sections = DEFAULT_ANATOMY_SECTIONS
 
     def build_anatomy_block(section_title: str, candidate_items: list, cols: int = 3):
         """Builds an anatomy table only for items explicitly evaluated (ticked)."""
@@ -458,15 +546,15 @@ def generate_pdf(data: dict, output_path: str):
             item_clean = item.strip()
             if item_clean in anatomy or item in anatomy:
                 active_items.append(item_clean if item_clean in anatomy else item)
-            elif item == 'Lateral Ventricles' and custom.get('lv', '').strip():
+            elif item == 'Lateral Ventricles' and str(custom.get('lv', '')).strip():
                 active_items.append(item)
-            elif item == 'Nuchal Thickness' and custom.get('nt', '').strip():
+            elif item == 'Nuchal Thickness' and str(custom.get('nt', '')).strip():
                 active_items.append(item)
-            elif item == 'Cisterna Magna' and custom.get('cm', '').strip():
+            elif item == 'Cisterna Magna' and str(custom.get('cm', '')).strip():
                 active_items.append(item)
-                
+
         if not active_items:
-            return []  # Skip this section entirely if no items were evaluated/ticked!
+            return []
 
         has_comments = any(bool(anatomy_comments.get(i, [])) for i in active_items)
         if has_comments:
@@ -481,7 +569,7 @@ def generate_pdf(data: dict, output_path: str):
             cells.append(Paragraph(format_anatomy_item(item_key, val, custom, comments), st['check']))
         while len(cells) % cols != 0:
             cells.append(Paragraph('', st['check']))
-        
+
         rows = [cells[i:i+cols] for i in range(0, len(cells), cols)]
         col_w = 7.2 * inch / cols
         t = Table(rows, colWidths=[col_w]*cols)
@@ -496,269 +584,266 @@ def generate_pdf(data: dict, output_path: str):
         elements.append(Spacer(1, 0.06 * inch))
         return elements
 
-    # Gather all anatomy elements to keep layout crisp
     anatomy_story = []
-    for section_title, candidate_list in anatomy_sections.items():
-        candidate_items = list(candidate_list)
-        if section_title.lower() == 'head':
-            for special in ['Lateral Ventricles', 'Nuchal Thickness', 'Cisterna Magna']:
-                if special not in candidate_items:
-                    candidate_items.append(special)
-        default_cols = 2 if len(candidate_items) <= 3 else 3
-        anatomy_story.extend(build_anatomy_block(section_title, candidate_items, cols=default_cols))
+    if P('sec.anatomy'):
+        for section_title, candidate_list in anatomy_sections.items():
+            candidate_items = list(candidate_list)
+            if section_title.lower() == 'head':
+                for special in ['Lateral Ventricles', 'Nuchal Thickness', 'Cisterna Magna']:
+                    if special not in candidate_items:
+                        candidate_items.append(special)
+            default_cols = 2 if len(candidate_items) <= 3 else 3
+            anatomy_story.extend(build_anatomy_block(section_title, candidate_items, cols=default_cols))
 
-    for item in anatomy_story:
-        story.append(item)
+    # Placenta, cervix & maternal structures (printed under anatomy, or on its own)
+    plac_cells = []
+    if P('sec.placenta'):
+        if P('pl.site') and has(data.get('placenta')):
+            plac_cells.append(f'{TICK}Placental Site: <b>{data.get("placenta")}</b>')
+        if P('pl.dist') and has(data.get('placenta_dist')):
+            plac_cells.append(f'{TICK}Dist from Int. Os: <b>{data.get("placenta_dist")} cm</b>')
+        if P('pl.cervix'):
+            closed = data.get('cervix_closed', True)
+            status = '<font color="#059669"><b>Closed</b></font>' if closed else '<font color="#dc2626"><b>Open / Abnormal</b></font>'
+            mark = TICK if closed else CROSS
+            if has(data.get('cervix_length')):
+                plac_cells.append(f'{mark}Cervical Length: <b>{data.get("cervix_length")} cm</b> ({status})')
+            else:
+                plac_cells.append(f'{mark}Cervix: {status}')
+        if P('pl.uterus'):
+            plac_cells.append(f'{TICK}Maternal Uterus: <font color="#333333">Normal</font>')
+        if P('pl.adnexa'):
+            plac_cells.append(f'{TICK}Adnexa: <font color="#333333">Normal</font>')
 
-    # ── PLACENTA, CERVIX & MATERNAL ANATOMY ──────────────────────────────────
-    p_extra_head = Paragraph('<b><u>PLACENTA, CERVIX & MATERNAL STRUCTURES</u></b>', ParagraphStyle('SubSec2', fontName='Helvetica-Bold', fontSize=9.5, textColor=NAVY, spaceAfter=3, spaceBefore=4))
-    story.append(p_extra_head)
-    
-    cervix_status_text = '<font color="#059669"><b>Closed</b></font>' if data.get('cervix_closed', True) else '<font color="#dc2626"><b>Open / Abnormal</b></font>'
-    plac_rows = [
-        [Paragraph(f'<font name="ZapfDingbats" color="#059669" size=10>4</font> &nbsp;Placental Site: <b>{data.get("placenta","POST WALL")}</b>', st['check']),
-         Paragraph(f'<font name="ZapfDingbats" color="#059669" size=10>4</font> &nbsp;Dist from Int. Os: <b>{data.get("placenta_dist","—")} cm</b>', st['check']),
-         Paragraph(f'<font name="ZapfDingbats" color="#059669" size=10>4</font> &nbsp;Cervical Length: <b>{data.get("cervix_length","—")} cm</b> ({cervix_status_text})', st['check'])],
-        [Paragraph('<font name="ZapfDingbats" color="#059669" size=10>4</font> &nbsp;Maternal Uterus: <font color="#333333">Normal</font>', st['check']),
-         Paragraph('<font name="ZapfDingbats" color="#059669" size=10>4</font> &nbsp;Adnexa: <font color="#333333">Normal</font>', st['check']),
-         Paragraph('', st['check'])]
-    ]
-    t_plac = Table(plac_rows, colWidths=[2.4*inch, 2.4*inch, 2.4*inch])
-    t_plac.setStyle(TableStyle([
-        ('VALIGN',(0,0),(-1,-1),'TOP'),
-        ('BOTTOMPADDING',(0,0),(-1,-1),4),
-        ('TOPPADDING',(0,0),(-1,-1),2),
-        ('LEFTPADDING',(0,0),(-1,-1),2),
-    ]))
-    story.append(t_plac)
-    story.append(Spacer(1, 0.16 * inch))
+    if anatomy_story or plac_cells:
+        story.append(banner("FETAL ANATOMY ASSESSMENT" if anatomy_story else "PLACENTA, CERVIX & MATERNAL STRUCTURES"))
+        story.append(Spacer(1, 0.04 * inch))
+        story.extend(anatomy_story)
+        if plac_cells:
+            if anatomy_story:
+                story.append(Paragraph('<b><u>PLACENTA, CERVIX & MATERNAL STRUCTURES</u></b>', ParagraphStyle('SubSec2', fontName='Helvetica-Bold', fontSize=9.5, textColor=NAVY, spaceAfter=3, spaceBefore=4)))
+            cells = [Paragraph(c, st['check']) for c in plac_cells]
+            while len(cells) % 3:
+                cells.append(Paragraph('', st['check']))
+            t_plac = Table([cells[i:i+3] for i in range(0, len(cells), 3)], colWidths=[2.4*inch, 2.4*inch, 2.4*inch])
+            t_plac.setStyle(TableStyle([
+                ('VALIGN',(0,0),(-1,-1),'TOP'),
+                ('BOTTOMPADDING',(0,0),(-1,-1),4),
+                ('TOPPADDING',(0,0),(-1,-1),2),
+                ('LEFTPADDING',(0,0),(-1,-1),2),
+            ]))
+            story.append(t_plac)
+        story.append(Spacer(1, 0.16 * inch))
 
-    # ── 4. FETAL & MATERNAL DOPPLER ASSESSMENT (With Ductus Venosus) ────────
-    story.append(section_banner("4. FETAL & MATERNAL DOPPLER ASSESSMENT", st))
-    story.append(Spacer(1, 0.04 * inch))
-    dop = data.get('doppler', {})
-    dop_ga = ga_weeks_from(data)
-    lt_val   = dop.get('lt', '—')
-    rt_val   = dop.get('rt', '—')
-    mean_val = dop.get('mean') or dop.get('uta_pi_mean') or '—'
-    if mean_val in ('—', '', None) and lt_val != '—' and rt_val != '—':
-        try: mean_val = f"{(float(lt_val) + float(rt_val)) / 2:.3f}"
-        except Exception: mean_val = '—'
-    
-    uma_pi = dop.get('uma_pi', '—')
-    mca_pi = dop.get('mca_pi', '—')
-    cpr_val = dop.get('cpr', '—')
-    if cpr_val in ('—', '', None) and mca_pi != '—' and uma_pi != '—':
-        try: cpr_val = f"{(float(mca_pi) / float(uma_pi)):.2f}"
-        except Exception: cpr_val = '—'
-    dv_piv = dop.get('dv_piv', '—')
-    dv_wave = dop.get('dv_waveform', 'Normal (Positive A-wave)')
+    # ── ANEUPLOIDY SOFT MARKERS (2ND TRIMESTER) ──────────────────────────────
+    soft_markers = data.get('soft_markers', {})
+    if soft_markers and isinstance(soft_markers, dict):
+        story.append(banner("ANEUPLOIDY SOFT MARKERS (2ND TRIMESTER SCREENING)"))
+        story.append(Spacer(1, 0.04 * inch))
+        sm_rows = [[Paragraph('<b>Ultrasound Soft Marker</b>', st['bold10']), Paragraph('<b>Sonographic Finding</b>', st['bold10']), Paragraph('<b>Aneuploidy Modifier Status</b>', st['bold10'])]]
+        for m_key, m_val in soft_markers.items():
+            is_abn = not soft_marker_is_normal(m_key, m_val)
+            stat = '<font color="#dc2626"><b>Abnormal (LR+ increased)</b></font>' if is_abn else '<font color="#059669">Normal / Unremarkable</font>'
+            sm_rows.append([Paragraph(f'<b>{m_key}</b>', st['norm9']), Paragraph(str(m_val), st['norm9']), Paragraph(stat, st['norm9'])])
+        t_sm = Table(sm_rows, colWidths=[2.5*inch, 2.3*inch, 2.4*inch])
+        t_sm.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), HEADER_BG), ('GRID', (0, 0), (-1, -1), 0.5, BORDER_COLOR), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4), ('LEFTPADDING', (0, 0), (-1, -1), 8)]))
+        story.append(t_sm)
+        story.append(Spacer(1, 0.16 * inch))
 
-    dop_rows = [
-        [Paragraph('<b>Vessel / Doppler Index</b>', st['bold10']), Paragraph('<b>Recorded Value / Waveform</b>', st['bold10']), Paragraph('<b>Reference Centile & Status</b>', st['bold10'])],
-        [Paragraph('Uterine Artery (Left / Right / Mean)', st['norm9']), Paragraph(f'Lt: <b>{lt_val}</b> | Rt: <b>{rt_val}</b> | Mean: <b>{mean_val}</b>', st['norm9']), Paragraph(doppler_status('uta_pi', mean_val, dop_ga), st['norm9'])],
-        [Paragraph('Umbilical Artery PI (UmA PI)', st['norm9']), Paragraph(f'<b>{uma_pi}</b>', st['norm9']), Paragraph(doppler_status('uma_pi', uma_pi, dop_ga), st['norm9'])],
-        [Paragraph('Middle Cerebral Artery PI (MCA PI)', st['norm9']), Paragraph(f'<b>{mca_pi}</b>', st['norm9']), Paragraph(doppler_status('mca_pi', mca_pi, dop_ga), st['norm9'])],
-        [Paragraph('Cerebroplacental Ratio (CPR = MCA/UmA)', st['norm9']), Paragraph(f'<b>{cpr_val}</b>', st['norm9']), Paragraph(doppler_status('cpr', cpr_val, dop_ga), st['norm9'])],
-        [Paragraph('<b>Ductus Venosus PIV & Waveform</b>', st['norm9']), Paragraph(f'PIV: <b>{dv_piv}</b> | Waveform: <b>{dv_wave}</b>', st['norm9']), Paragraph(('<font color="#dc2626"><b>⚠ Abnormal A-wave</b></font><br/>' if 'Reversed' in str(dv_wave) or 'Absent' in str(dv_wave) else '<font color="#059669">Positive A-wave</font><br/>') + doppler_status('dv_piv', dv_piv, dop_ga), st['norm9'])]
-    ]
-    t_dop = Table(dop_rows, colWidths=[2.3*inch, 2.5*inch, 2.4*inch])
-    t_dop_style = [
-        ('BACKGROUND', (0, 0), (-1, 0), HEADER_BG),
-        ('GRID', (0, 0), (-1, -1), 0.5, BORDER_COLOR),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('TOPPADDING', (0, 0), (-1, -1), 5),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
-        ('LEFTPADDING', (0, 0), (-1, -1), 8),
-    ]
-    for idx in range(1, len(dop_rows)):
-        if idx % 2 == 1: t_dop_style.append(('BACKGROUND', (0, idx), (-1, idx), LIGHT_BG))
-    t_dop.setStyle(TableStyle(t_dop_style))
-    story.append(t_dop)
-    story.append(Spacer(1, 0.12 * inch))
-
-    # Parse Patient GA & Values accurately via regex for all charts
-    patient_ga = 22.0
-    try:
-        ga_str = data.get('ga_scan', '')
-        m = re.findall(r'(\d+(?:\.\d+)?)', str(ga_str))
-        if m: patient_ga = float(m[0]) + (float(m[1])/7.0 if len(m) > 1 else 0.0)
-    except Exception: pass
-    
+    # ── Values used by charts ────────────────────────────────────────────────
+    patient_ga = ga_weeks_from(data)
     patient_vals = {}
-    for b_item in data.get('biometry', []):
+    for b_item in biometry:
         param = str(b_item.get('param', '')).lower()
-        val_raw = b_item.get('meas') if b_item.get('meas') else b_item.get('val', '')
-        val_str = str(val_raw).lower().replace(' mm', '').replace(' g', '').replace('(mean)', '').strip()
+        val_str = str(b_item.get('meas', '')).lower().replace(' mm', '').replace(' g', '').replace('(mean)', '').strip()
         num_match = re.findall(r'(\d+(?:\.\d+)?)', val_str)
         if num_match:
             f_val = float(num_match[0])
-            if 'bpd' in param: patient_vals['bpd'] = f_val
-            elif 'hc' in param: patient_vals['hc'] = f_val
-            elif 'ac' in param: patient_vals['ac'] = f_val
-            elif 'fl' in param: patient_vals['fl'] = f_val
-            elif 'efw' in param or 'weight' in param: patient_vals['efw'] = f_val
-            elif 'crl' in param: patient_vals['crl'] = f_val
-            elif 'nt' in param or 'nuchal' in param: patient_vals['nt'] = f_val
-    cust = data.get('custom_measures', {})
-    if cust.get('nt'):
-        try: patient_vals['nt'] = float(str(cust.get('nt')).replace('mm','').strip())
+            for key in ('bpd', 'hc', 'ac', 'fl', 'efw', 'crl'):
+                if param.startswith(key):
+                    patient_vals[key] = f_val
+                    break
+    if has(custom.get('nt')):
+        try: patient_vals['nt'] = float(str(custom.get('nt')).replace('mm', '').strip())
         except Exception: pass
-    if cust.get('crl'):
-        try: patient_vals['crl'] = float(str(cust.get('crl')).replace('mm','').strip())
-        except Exception: pass
-    for d_key, p_key in [('utaMean', 'uta_pi'), ('mean', 'uta_pi'), ('uma_pi', 'uma_pi'), ('mca_pi', 'mca_pi'), ('cpr', 'cpr'), ('dv_piv', 'dv_piv')]:
-        if dop.get(d_key) not in (None, '', '—'):
-            try: patient_vals[p_key] = float(str(dop.get(d_key)).strip())
-            except Exception: pass
-
     selected_graphs = data.get('selected_graphs', {})
-    dop_graph_keys = {'uma_pi': 'Umbilical Artery PI (UmA PI)', 'mca_pi': 'Middle Cerebral Artery PI (MCA PI)', 'cpr': 'Cerebroplacental Ratio (CPR)', 'uta_pi': 'Mean Uterine Artery PI (UtA PI)', 'dv_piv': 'Ductus Venosus PIV (DV PIV)'}
-    dop_drawings = []
-    for g_k, g_title in dop_graph_keys.items():
-        if selected_graphs.get(g_k) is not False and (selected_graphs.get(g_k) or patient_vals.get(g_k)):
-            dop_drawings.append(build_growth_chart(g_k, g_title, patient_ga, patient_vals.get(g_k)))
-    if dop_drawings:
-        render_graph_grid(dop_drawings, story)
-    else:
-        story.append(Spacer(1, 0.08 * inch))
 
-    # ── 5. FMF RISK ASSESSMENT & ANEUPLOIDY SOFT MARKERS ────────────────────
-    sec_num = 5
-    risk_assessment = data.get('risk_assessment', {})
-    soft_markers = data.get('soft_markers', {})
-    
-    if (risk_assessment and isinstance(risk_assessment, dict)) or soft_markers:
-        story.append(section_banner(f"{sec_num}. FMF MULTI-PARAMETER RISK ASSESSMENT & ANEUPLOIDY SOFT MARKERS", st))
+    # ── FETAL & MATERNAL DOPPLER ASSESSMENT ──────────────────────────────────
+    dop = data.get('doppler', {}) or {}
+    dop_ga = patient_ga
+    lt_val, rt_val = dop.get('lt'), dop.get('rt')
+    mean_val = dop.get('mean') or dop.get('uta_pi_mean')
+    if not has(mean_val) and has(lt_val) and has(rt_val):
+        try: mean_val = f"{(float(lt_val) + float(rt_val)) / 2:.3f}"
+        except Exception: mean_val = None
+    uma_pi, mca_pi = dop.get('uma_pi'), dop.get('mca_pi')
+    cpr_val = dop.get('cpr')
+    if not has(cpr_val) and has(mca_pi) and has(uma_pi):
+        try: cpr_val = f"{(float(mca_pi) / float(uma_pi)):.2f}"
+        except Exception: cpr_val = None
+    dv_piv = dop.get('dv_piv')
+    dv_wave = dop.get('dv_waveform') or ''
+    mca_psv = dop.get('mca_psv')
+
+    def dash(v):
+        return v if has(v) else '—'
+
+    dop_rows, printed_dop = [], set()
+    if P('sec.doppler'):
+        if P('dop.uta') and (has(lt_val) or has(rt_val) or has(mean_val)):
+            dop_rows.append(['Uterine Artery PI (Left / Right / Mean)', f'Lt: <b>{dash(lt_val)}</b> | Rt: <b>{dash(rt_val)}</b> | Mean: <b>{dash(mean_val)}</b>', doppler_status('uta_pi', mean_val, dop_ga)])
+            printed_dop.add('uta_pi')
+        if P('dop.mca_psv') and has(mca_psv):
+            exp, mom = _num(dop.get('mca_psv_expected')), _num(dop.get('mca_psv_mom'))
+            val_txt = f'<b>{mca_psv} cm/s</b>' + (f' (expected {exp:.1f})' if exp else '')
+            if mom is not None:
+                cat = dop.get('mca_anemia_category') or ''
+                colour = RED if mom > 1.5 else ('#b45309' if mom > 1.29 else GREEN)
+                stat = f'<font color="{colour}"><b>{mom:.2f} MoM</b>{" — " + cat if cat else ""}</font>'
+            else:
+                stat = '—'
+            dop_rows.append(['MCA Peak Systolic Velocity (Anaemia)', val_txt, stat])
+        if P('dop.uma') and has(uma_pi):
+            dop_rows.append(['Umbilical Artery PI (UmA PI)', f'<b>{uma_pi}</b>', doppler_status('uma_pi', uma_pi, dop_ga)])
+            printed_dop.add('uma_pi')
+        if P('dop.mca') and has(mca_pi):
+            dop_rows.append(['Middle Cerebral Artery PI (MCA PI)', f'<b>{mca_pi}</b>', doppler_status('mca_pi', mca_pi, dop_ga)])
+            printed_dop.add('mca_pi')
+        if P('dop.cpr') and has(cpr_val):
+            dop_rows.append(['Cerebroplacental Ratio (CPR = MCA/UmA)', f'<b>{cpr_val}</b>', doppler_status('cpr', cpr_val, dop_ga)])
+            printed_dop.add('cpr')
+        if P('dop.dv') and (has(dv_piv) or has(dv_wave)):
+            abn_wave = 'Reversed' in str(dv_wave) or 'Absent' in str(dv_wave)
+            wave_stat = ('<font color="#dc2626"><b>Abnormal A-wave</b></font>' if abn_wave else '<font color="#059669">Positive A-wave</font>') if has(dv_wave) else ''
+            piv_stat = doppler_status('dv_piv', dv_piv, dop_ga) if has(dv_piv) else ''
+            dop_rows.append(['<b>Ductus Venosus PIV & Waveform</b>', f'PIV: <b>{dash(dv_piv)}</b> | Waveform: <b>{dash(dv_wave)}</b>', '<br/>'.join(x for x in (wave_stat, piv_stat) if x)])
+            if has(dv_piv):
+                printed_dop.add('dv_piv')
+
+    for d_key, p_key in [('mean', 'uta_pi'), ('uma_pi', 'uma_pi'), ('mca_pi', 'mca_pi'), ('cpr', 'cpr'), ('dv_piv', 'dv_piv')]:
+        v = mean_val if d_key == 'mean' else (cpr_val if d_key == 'cpr' else dop.get(d_key))
+        if p_key in printed_dop and _num(v) is not None:
+            patient_vals[p_key] = _num(v)
+
+    dop_graph_keys = {'uma_pi': 'Umbilical Artery PI (UmA PI)', 'mca_pi': 'Middle Cerebral Artery PI (MCA PI)', 'cpr': 'Cerebroplacental Ratio (CPR)', 'uta_pi': 'Mean Uterine Artery PI (UtA PI)', 'dv_piv': 'Ductus Venosus PIV (DV PIV)'}
+    dop_drawings = [build_growth_chart(k, t, patient_ga, patient_vals[k])
+                    for k, t in dop_graph_keys.items()
+                    if k in printed_dop and selected_graphs.get(k) is not False and k in patient_vals]
+
+    if dop_rows:
+        story.append(banner("FETAL & MATERNAL DOPPLER ASSESSMENT"))
         story.append(Spacer(1, 0.04 * inch))
-        
-        if risk_assessment and isinstance(risk_assessment, dict):
-            risk_rows = [
-                [Paragraph('<b>Evaluation Engine</b>', st['bold10']), Paragraph('<b>Calculated Risk Ratios</b>', st['bold10']), Paragraph('<b>Risk Status & Recommendation</b>', st['bold10'])]
-            ]
-            for engine_key, r_data in risk_assessment.items():
-                if not r_data or not isinstance(r_data, dict): continue
-                title = r_data.get('title', engine_key.upper())
-                is_high = r_data.get('is_high_risk', False) or r_data.get('t21_high_risk', False) or r_data.get('t18_13_high_risk', False)
-                rec = r_data.get('recommendation', 'Routine management')
-                
-                ratios_list = []
-                for k, label in [
-                    ('risk_pe_early_ratio', 'Early PE (<34w)'), ('risk_pe_preterm_ratio', 'Preterm PE (<37w)'), ('risk_pe_term_ratio', 'Term PE (≥37w)'),
-                    ('comb_t21_ratio', 'Trisomy 21 (Down)'), ('comb_t18_ratio', 'Trisomy 18 (Edwards)'), ('comb_t13_ratio', 'Trisomy 13 (Patau)'),
-                    ('sga_preterm_ratio', 'Preterm SGA (<37w)'), ('sga_term_ratio', 'Term SGA (≥37w)'),
-                    ('gdm_risk_percent', 'GDM Probability'),
-                    ('preterm_34_ratio', 'Spontaneous PTB (<34w)'), ('preterm_37_ratio', 'Spontaneous PTB (<37w)')
-                ]:
-                    val = r_data.get(k)
-                    if val and val != 'N/A':
-                        if k == 'gdm_risk_percent' and not str(val).endswith('%'): val = f"{val}%"
-                        ratios_list.append(f"<b>{label}:</b> {val}")
-                
-                ratios_text = "<br/>".join(ratios_list) if ratios_list else "Risk calculated within expected range."
-                status_badge = '<font color="#dc2626"><b>⚠ HIGH RISK (Above threshold)</b></font>' if is_high else '<font color="#059669"><b>LOW RISK (Normal screen)</b></font>'
-                rec_text = f'<font color="#b91c1c">{rec}</font>' if is_high else f'<font color="#333333">{rec}</font>'
-                risk_rows.append([Paragraph(f'<b>{title}</b>', st['norm9']), Paragraph(ratios_text, st['norm9']), Paragraph(f"{status_badge}<br/><br/><i>{rec_text}</i>", st['norm9'])])
-                
+        header = [Paragraph('<b>Vessel / Doppler Index</b>', st['bold10']), Paragraph('<b>Recorded Value / Waveform</b>', st['bold10']), Paragraph('<b>Reference Centile & Status</b>', st['bold10'])]
+        rows = [header] + [[Paragraph(a, st['norm9']), Paragraph(b, st['norm9']), Paragraph(c, st['norm9'])] for a, b, c in dop_rows]
+        t_dop = Table(rows, colWidths=[2.3*inch, 2.5*inch, 2.4*inch])
+        t_dop_style = [
+            ('BACKGROUND', (0, 0), (-1, 0), HEADER_BG),
+            ('GRID', (0, 0), (-1, -1), 0.5, BORDER_COLOR),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('TOPPADDING', (0, 0), (-1, -1), 5),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+            ('LEFTPADDING', (0, 0), (-1, -1), 8),
+        ]
+        for idx in range(1, len(rows)):
+            if idx % 2 == 1: t_dop_style.append(('BACKGROUND', (0, idx), (-1, idx), LIGHT_BG))
+        t_dop.setStyle(TableStyle(t_dop_style))
+        story.append(t_dop)
+        story.append(Spacer(1, 0.12 * inch))
+        if dop_drawings:
+            render_graph_grid(dop_drawings, story)
+
+    # ── FMF RISK ASSESSMENT ──────────────────────────────────────────────────
+    risk_assessment = data.get('risk_assessment', {})
+    if risk_assessment and isinstance(risk_assessment, dict):
+        risk_rows = [
+            [Paragraph('<b>Evaluation Engine</b>', st['bold10']), Paragraph('<b>Calculated Risk Ratios</b>', st['bold10']), Paragraph('<b>Risk Status & Recommendation</b>', st['bold10'])]
+        ]
+        for engine_key, r_data in risk_assessment.items():
+            if not r_data or not isinstance(r_data, dict): continue
+            title = r_data.get('title', engine_key.upper())
+            is_high = r_data.get('is_high_risk', False) or r_data.get('t21_high_risk', False) or r_data.get('t18_13_high_risk', False)
+            rec = r_data.get('recommendation', 'Routine management')
+
+            ratios_list = []
+            for k, label in [
+                ('risk_pe_early_ratio', 'Early PE (&lt;34w)'), ('risk_pe_preterm_ratio', 'Preterm PE (&lt;37w)'), ('risk_pe_term_ratio', 'Term PE (37w+)'),
+                ('comb_t21_ratio', 'Trisomy 21 (Down)'), ('comb_t18_ratio', 'Trisomy 18 (Edwards)'), ('comb_t13_ratio', 'Trisomy 13 (Patau)'),
+                ('sga_preterm_ratio', 'Preterm SGA (&lt;37w)'), ('sga_term_ratio', 'Term SGA (37w+)'),
+                ('gdm_risk_percent', 'GDM Probability'),
+                ('preterm_34_ratio', 'Spontaneous PTB (&lt;34w)'), ('preterm_37_ratio', 'Spontaneous PTB (&lt;37w)')
+            ]:
+                val = r_data.get(k)
+                if val and val != 'N/A':
+                    if k == 'gdm_risk_percent' and not str(val).endswith('%'): val = f"{val}%"
+                    ratios_list.append(f"<b>{label}:</b> {val}")
+
+            ratios_text = "<br/>".join(ratios_list) if ratios_list else "Risk calculated within expected range."
+            status_badge = '<font color="#dc2626"><b>HIGH RISK (Above threshold)</b></font>' if is_high else '<font color="#059669"><b>LOW RISK (Normal screen)</b></font>'
+            rec_text = f'<font color="#b91c1c">{rec}</font>' if is_high else f'<font color="#333333">{rec}</font>'
+            risk_rows.append([Paragraph(f'<b>{title}</b>', st['norm9']), Paragraph(ratios_text, st['norm9']), Paragraph(f"{status_badge}<br/><br/><i>{rec_text}</i>", st['norm9'])])
+
+        if len(risk_rows) > 1:
+            story.append(banner("FMF MULTI-PARAMETER RISK ASSESSMENT"))
+            story.append(Spacer(1, 0.04 * inch))
             t_risk = Table(risk_rows, colWidths=[2.2*inch, 2.4*inch, 2.6*inch])
             t_risk_style = [('BACKGROUND', (0, 0), (-1, 0), HEADER_BG), ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('GRID', (0, 0), (-1, -1), 0.5, BORDER_COLOR), ('TOPPADDING', (0, 0), (-1, -1), 5), ('BOTTOMPADDING', (0, 0), (-1, -1), 6), ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6)]
             for r_idx in range(1, len(risk_rows)):
                 if r_idx % 2 == 1: t_risk_style.append(('BACKGROUND', (0, r_idx), (-1, r_idx), LIGHT_BG))
             t_risk.setStyle(TableStyle(t_risk_style))
             story.append(t_risk)
-            story.append(Spacer(1, 0.12 * inch))
-
-        # Aneuploidy Soft Markers Sub-Table
-        if soft_markers and isinstance(soft_markers, dict) and len(soft_markers) > 0:
-            story.append(Paragraph('<b>Trisomy Template Soft Markers (Second Trimester Screening):</b>', st['bold10']))
-            story.append(Spacer(1, 0.03 * inch))
-            sm_rows = [[Paragraph('<b>Ultrasound Soft Marker</b>', st['bold10']), Paragraph('<b>Sonographic Finding</b>', st['bold10']), Paragraph('<b>Aneuploidy Modifier Status</b>', st['bold10'])]]
-            for m_key, m_val in soft_markers.items():
-                is_abn = not soft_marker_is_normal(m_key, m_val)
-                stat = f'<font color="#dc2626"><b>⚠ {m_val} (LR+ increased)</b></font>' if is_abn else f'<font color="#059669">{m_val} (Normal / Unremarkable)</font>'
-                sm_rows.append([Paragraph(f'<b>{m_key}</b>', st['norm9']), Paragraph(str(m_val), st['norm9']), Paragraph(stat, st['norm9'])])
-            t_sm = Table(sm_rows, colWidths=[2.5*inch, 2.3*inch, 2.4*inch])
-            t_sm_style = [('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f8fafc')), ('GRID', (0, 0), (-1, -1), 0.5, BORDER_COLOR), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4), ('LEFTPADDING', (0, 0), (-1, -1), 8)]
-            t_sm.setStyle(TableStyle(t_sm_style))
-            story.append(t_sm)
             story.append(Spacer(1, 0.16 * inch))
 
-        sec_num += 1
-
-    # ── 6. FETAL GROWTH ASSESSMENT (14-42 Weeks) ─────────────────────────────
+    # ── FETAL GROWTH ASSESSMENT (charts for measured parameters) ─────────────
     growth_keys = {'bpd': 'Biparietal Diameter (BPD)', 'hc': 'Head Circumference (HC)', 'ac': 'Abdominal Circumference (AC)', 'fl': 'Femur Length (FL)', 'efw': 'Estimated Fetal Weight (EFW)'}
-    active_growth = [k for k in growth_keys.keys() if selected_graphs.get(k) is not False]
-    
-    if active_growth or any(k in patient_vals for k in growth_keys):
-        story.append(section_banner(f"{sec_num}. FETAL GROWTH ASSESSMENT (14-42 WEEKS)", st))
-        story.append(Spacer(1, 0.04 * inch))
-        
-        # FMF Biometry Summary Table
-        bio_rows = [
-            [Paragraph('<b>Biometry & Growth Parameter</b>', st['bold10']), Paragraph('<b>Recorded Value</b>', st['bold10']), Paragraph('<b>Hadlock / FMF Z-Score</b>', st['bold10']), Paragraph('<b>Percentile Status</b>', st['bold10'])]
-        ]
-        for item in data.get('biometry', []):
+    growth_drawings = [build_growth_chart(k, t, patient_ga, patient_vals[k])
+                       for k, t in growth_keys.items()
+                       if selected_graphs.get(k) is not False and k in patient_vals] if P('sec.biometry') else []
+    growth_table_rows = []
+    if P('growth.table') and P('sec.biometry'):
+        for item in biometry:
             param = str(item.get('param', ''))
-            meas = str(item.get('meas', item.get('val', '—')))
-            perc = str(item.get('perc', item.get('centile', '50.0%')))
             if 'EFW' in param or 'CRL' in param: continue
-            # Estimate z-score from percentile if not present
-            try:
-                p_num = float(perc.replace('%','').strip())
-                z_approx = round((p_num - 50.0) / 34.0, 3) # fast approximate Gaussian Z for display
-            except Exception: z_approx = '0.000'
-            bio_rows.append([Paragraph(f'<b>{param}</b>', st['norm9']), Paragraph(meas, st['norm9']), Paragraph(str(z_approx), st['norm9']), Paragraph(f'<font color="#0055b8"><b>{perc}</b></font>', st['norm9'])])
-        
-        if len(bio_rows) > 1:
-            t_bio = Table(bio_rows, colWidths=[2.2*inch, 1.8*inch, 1.6*inch, 1.6*inch])
+            growth_table_rows.append([Paragraph(f'<b>{param}</b>', st['norm9']), Paragraph(str(item.get('meas', '')), st['norm9']), Paragraph(f'<font color="#0055b8"><b>{item.get("perc") or "—"}</b></font>', st['norm9'])])
+
+    if growth_drawings or growth_table_rows:
+        story.append(banner("FETAL GROWTH ASSESSMENT (14-42 WEEKS)"))
+        story.append(Spacer(1, 0.04 * inch))
+        if growth_table_rows:
+            header = [Paragraph('<b>Biometry Parameter</b>', st['bold10']), Paragraph('<b>Recorded Value</b>', st['bold10']), Paragraph('<b>Percentile</b>', st['bold10'])]
+            t_bio = Table([header] + growth_table_rows, colWidths=[2.4*inch, 2.4*inch, 2.4*inch])
             t_bio.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), HEADER_BG), ('GRID', (0, 0), (-1, -1), 0.5, BORDER_COLOR), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('TOPPADDING', (0, 0), (-1, -1), 5), ('BOTTOMPADDING', (0, 0), (-1, -1), 5), ('LEFTPADDING', (0, 0), (-1, -1), 8)]))
             story.append(t_bio)
             story.append(Spacer(1, 0.08 * inch))
-
-        # EFW block
-        if 'efw' in patient_vals:
-            efw_v = patient_vals['efw']
-            story.append(Paragraph(f"<b>Estimated fetal weight at 22-42 weeks:</b> <b>{int(efw_v)} grams</b> (Z-score: normal gestation mean interval)", st['norm9']))
-            story.append(Spacer(1, 0.08 * inch))
-
-        growth_drawings = []
-        for g_k, g_title in growth_keys.items():
-            if selected_graphs.get(g_k) is not False and (selected_graphs.get(g_k) or patient_vals.get(g_k)):
-                growth_drawings.append(build_growth_chart(g_k, g_title, patient_ga, patient_vals.get(g_k)))
         if growth_drawings:
             render_graph_grid(growth_drawings, story)
-        sec_num += 1
 
-    # ── FIRST TRIMESTER NUCHAL TRANSLUCENCY (NT) ASSESSMENT ──────────────────
-    if selected_graphs.get('nt') or 'nt' in patient_vals:
-        story.append(section_banner(f"{sec_num}. FIRST TRIMESTER SCREENING & NUCHAL TRANSLUCENCY (NT)", st))
+    # ── FIRST TRIMESTER NT (only when a CRL was measured, i.e. an 11-14w scan) ─
+    if 'crl' in patient_vals and selected_graphs.get('nt') is not False and P('sec.nt'):
+        story.append(banner("FIRST TRIMESTER SCREENING & NUCHAL TRANSLUCENCY (NT)"))
         story.append(Spacer(1, 0.04 * inch))
         nt_val = patient_vals.get('nt', '—')
-        crl_val = patient_vals.get('crl', 62.0)
+        crl_val = patient_vals['crl']
         story.append(Paragraph(f"<b>Nuchal Translucency (NT):</b> <b>{nt_val} mm</b> &nbsp;&nbsp;|&nbsp;&nbsp; <b>Crown-Rump Length (CRL):</b> <b>{crl_val} mm</b>", st['norm9']))
         story.append(Spacer(1, 0.06 * inch))
         nt_chart = build_growth_chart('nt', 'Nuchal Translucency vs CRL', patient_ga, patient_vals.get('nt'), patient_crl=crl_val)
         render_graph_grid([nt_chart], story)
-        sec_num += 1
 
-    summary_title = f"{sec_num}. SUMMARY / REMARKS & IMPRESSION"
-
-    # ── SUMMARY & IMPRESSION ──────────────────────────────────────────────
+    # ── SUMMARY & IMPRESSION ─────────────────────────────────────────────────
     summary_block = []
-    summary_block.append(section_banner(summary_title, st))
-    summary_block.append(Spacer(1, 0.04 * inch))
-    summary_text = data.get('summary', '').strip() or 'Single live intrauterine gestation in cephalic presentation. Fetal biometry corresponds to the stated gestational age. No obvious anatomical abnormality detected in the visualized structures.'
-    
-    t_sum = Table([[Paragraph(summary_text, st['remark'])]], colWidths=[7.2 * inch])
-    t_sum.setStyle(TableStyle([
-        ('TOPPADDING',(0,0),(-1,-1),8),
-        ('BOTTOMPADDING',(0,0),(-1,-1),8),
-        ('LEFTPADDING',(0,0),(-1,-1),10),
-        ('RIGHTPADDING',(0,0),(-1,-1),10),
-        ('BACKGROUND',(0,0),(-1,-1),HEADER_BG),
-        ('BOX',(0,0),(-1,-1),1,BORDER_COLOR),
-    ]))
-    summary_block.append(t_sum)
+    if P('sec.summary'):
+        summary_block.append(banner("SUMMARY / REMARKS & IMPRESSION"))
+        summary_block.append(Spacer(1, 0.04 * inch))
+        summary_text = data.get('summary', '').strip() or auto_impression(data)
+        t_sum = Table([[Paragraph(summary_text, st['remark'])]], colWidths=[7.2 * inch])
+        t_sum.setStyle(TableStyle([
+            ('TOPPADDING',(0,0),(-1,-1),8),
+            ('BOTTOMPADDING',(0,0),(-1,-1),8),
+            ('LEFTPADDING',(0,0),(-1,-1),10),
+            ('RIGHTPADDING',(0,0),(-1,-1),10),
+            ('BACKGROUND',(0,0),(-1,-1),HEADER_BG),
+            ('BOX',(0,0),(-1,-1),1,BORDER_COLOR),
+        ]))
+        summary_block.append(t_sum)
     summary_block.append(Spacer(1, 0.4 * inch))
 
     # ── FOOTER & SIGNATURE ────────────────────────────────────────────────────

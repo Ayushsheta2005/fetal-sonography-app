@@ -106,11 +106,11 @@ const DEFAULT_ANATOMY_ITEMS: Record<string, string[]> = {
 }
 
 // ─── Component: Input Field ───────────────────────────────────────────────────
-function Field({ label, value, onChange, type='text', placeholder='', unit='' }: any) {
+function Field({ label, value, onChange, type='text', placeholder='', unit='', extra }: any) {
   return (
     <div style={{ marginBottom: 12 }}>
-      <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>
-        {label}
+      <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, fontWeight: 600, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>
+        <span>{label}</span>{extra}
       </label>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <input
@@ -149,13 +149,40 @@ function Section({ title, children, icon: Icon, rightElement }: any) {
   )
 }
 
+// ─── Component: Print toggle (controls what goes into the PDF) ───────────────
+// Keys not in printPrefs fall back to PRINT_DEFAULTS, then to "printed".
+// Keep PRINT_DEFAULTS in sync with print_on() defaults in backend pdf_generator.py.
+const PRINT_DEFAULTS: Record<string, boolean> = {
+  'bio.unmeasured_means': false,  // don't print expected means as if measured
+  'growth.table': false,          // duplicate biometry table in the growth section
+}
+function PrintToggle({ on, onToggle, label }: { on: boolean; onToggle: () => void; label?: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      title={on ? 'Printed in PDF. Click to leave it out.' : 'Left out of PDF. Click to print it.'}
+      onClick={e => { e.stopPropagation(); onToggle() }}
+      style={{
+        display: 'inline-flex', alignItems: 'center', gap: 3, padding: '2px 7px', borderRadius: 10,
+        fontSize: 10, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap', lineHeight: 1.4,
+        background: on ? 'rgba(16,185,129,0.14)' : 'rgba(71,85,105,0.2)',
+        border: `1px solid ${on ? 'rgba(16,185,129,0.5)' : 'rgba(100,116,139,0.45)'}`,
+        color: on ? '#34d399' : '#64748b',
+      }}
+    >
+      {on ? '🖨' : '🚫'} {label ?? (on ? 'Print' : 'Hidden')}
+    </button>
+  )
+}
+
 // ─── Component: Biometry Row ──────────────────────────────────────────────────
-function BiometryRow({ label, value, onChange, z, p, onBlur, meanVal }: any) {
+function BiometryRow({ label, value, onChange, z, p, onBlur, meanVal, printToggle }: any) {
   const cls = centileClass(p)
   return (
     <div style={{ marginBottom: 12 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
-        <span style={{ fontSize: 12, fontWeight: 600, color: '#e2e8f0' }}>{label}</span>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3, gap: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: 6 }}>{label}{printToggle}</span>
         {meanVal && <span style={{ fontSize: 10, color: '#38bdf8', fontWeight: 600 }}>Mean: {meanVal} mm</span>}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 8, alignItems: 'center' }}>
@@ -361,6 +388,19 @@ export default function App() {
     bpd: true, hc: true, ac: true, fl: true, efw: true, uta_pi: true, uma_pi: true, mca_pi: true, cpr: true, dv_piv: true, nt: true
   })
 
+  // Print / don't-print choices for every PDF section and row. Remembered on
+  // this computer so the clinic's usual report layout sticks between patients.
+  const [printPrefs, setPrintPrefs] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem('fmf_print_prefs') || '{}') } catch { return {} }
+  })
+  useEffect(() => {
+    try { localStorage.setItem('fmf_print_prefs', JSON.stringify(printPrefs)) } catch {}
+  }, [printPrefs])
+  const pr = (k: string) => printPrefs[k] ?? PRINT_DEFAULTS[k] ?? true
+  const togglePrint = (k: string) => setPrintPrefs(p => ({ ...p, [k]: !(p[k] ?? PRINT_DEFAULTS[k] ?? true) }))
+  const PT = (k: string, label?: string) => <PrintToggle on={pr(k)} onToggle={() => togglePrint(k)} label={label} />
+  const hiddenCount = Object.entries(printPrefs).filter(([k, v]) => v !== (PRINT_DEFAULTS[k] ?? true)).length
+
   // Persistent Custom Soft Markers (Saved per clinical item in localStorage)
   const [softMarkers, setSoftMarkers] = useState<Record<string, string>>({
     'Nasal Bone (NB)': 'Normal / Present',
@@ -488,6 +528,13 @@ export default function App() {
     } catch {}
   }, [gaWeeks, dop])
 
+  // Keep MCA PSV expected / MoM current (they print in the PDF) without needing a blur.
+  useEffect(() => {
+    if (!dop.mcaPsv && !dop.utaLeft && !dop.utaRight) return
+    const t = setTimeout(calcDoppler, 300)
+    return () => clearTimeout(t)
+  }, [calcDoppler, dop.mcaPsv, dop.utaLeft, dop.utaRight])
+
   // Recalculate All 5 Risk Engines Simultaneously so complete results are ready for PDF report export!
   const calculateRisk = useCallback(async () => {
     try {
@@ -550,15 +597,20 @@ export default function App() {
   }
 
   const generatePdf = async () => {
+    // Unmeasured rows only print the expected mean when the user opted in.
+    const meanOr = (v: string, mean: any) => v ? `${v} MM` : (pr('bio.unmeasured_means') && mean ? `${mean} MM (Mean)` : '')
+    const pct = (p: number | null | undefined) => p != null ? `${p.toFixed(1)}%` : ''
     const biometryRows = [
-      { param: 'BPD', meas: bm.bpd ? `${bm.bpd} MM` : (expectedMeans.bpd ? `${expectedMeans.bpd} MM (Mean)` : ''), perc: bio.bpd_p != null ? `${bio.bpd_p.toFixed(1)}%` : '50.0%' },
-      { param: 'HC',  meas: bm.hc  ? `${bm.hc} MM`  : (expectedMeans.hc  ? `${expectedMeans.hc} MM (Mean)`  : ''), perc: bio.hc_p  != null ? `${bio.hc_p.toFixed(1)}%`  : '50.0%' },
-      { param: 'AC',  meas: bm.ac  ? `${bm.ac} MM`  : (expectedMeans.ac  ? `${expectedMeans.ac} MM (Mean)`  : ''), perc: bio.ac_p  != null ? `${bio.ac_p.toFixed(1)}%`  : '50.0%' },
-      { param: 'FL',  meas: bm.fl  ? `${bm.fl} MM`  : (expectedMeans.fl  ? `${expectedMeans.fl} MM (Mean)`  : ''), perc: bio.fl_p  != null ? `${bio.fl_p.toFixed(1)}%`  : '50.0%' },
-      { param: 'HL',  meas: bm.hl  ? `${bm.hl} MM`  : (expectedMeans.hl  ? `${expectedMeans.hl} MM (Mean)`  : ''), perc: '' },
-      { param: 'EFW', meas: bio.efw_grams ? `${Math.round(bio.efw_grams)} g` : '', perc: bio.efw_p != null ? `${bio.efw_p.toFixed(1)}%` : '' },
-      { param: 'CRL (if <14w)', meas: bm.crl ? `${bm.crl} MM` : '', perc: '' },
-    ].filter(r => r.meas)
+      { key: 'BPD', param: 'BPD', meas: meanOr(bm.bpd, expectedMeans.bpd), perc: pct(bio.bpd_p) },
+      { key: 'HC',  param: 'HC',  meas: meanOr(bm.hc, expectedMeans.hc),   perc: pct(bio.hc_p) },
+      { key: 'AC',  param: 'AC',  meas: meanOr(bm.ac, expectedMeans.ac),   perc: pct(bio.ac_p) },
+      { key: 'FL',  param: 'FL',  meas: meanOr(bm.fl, expectedMeans.fl),   perc: pct(bio.fl_p) },
+      { key: 'HL',  param: 'HL',  meas: meanOr(bm.hl, expectedMeans.hl),   perc: '' },
+      { key: 'EFW', param: 'EFW', meas: bio.efw_grams ? `${Math.round(bio.efw_grams)} g` : '', perc: pct(bio.efw_p) },
+      { key: 'CRL', param: 'CRL (if <14w)', meas: bm.crl ? `${bm.crl} MM` : '', perc: '' },
+    ].filter(r => r.meas && pr(`bio.${r.key}`)).map(({ key: _k, ...r }) => r)
+
+    const printedSoftMarkers = Object.fromEntries(Object.entries(softMarkers).filter(([k]) => pr(`sm.${k}`)))
 
     const anatObj: Record<string, string> = {}
     Object.entries(anatomyItems).forEach(([section, items]) => {
@@ -604,15 +656,25 @@ export default function App() {
         anatomy_comments: {},
         anatomy_sections: anatomyItems,
         custom_measures: {
-          lv: customMeasures.lv, nt: customMeasures.nt, cm: customMeasures.cm, fhr: String(patient.fhrBpm),
+          lv: pr('anat.lv') ? customMeasures.lv : '',
+          nt: pr('anat.nt') ? customMeasures.nt : '',
+          cm: pr('anat.cm') ? customMeasures.cm : '',
+          fhr: String(patient.fhrBpm),
         },
         placenta_dist: placentaExt.dist,
         myometrial_interface: placentaExt.myometrial,
         cervix_length: placentaExt.cervixLength,
         cervix_closed: placentaExt.cervixClosed,
-        doppler: { lt: dop.utaLeft, rt: dop.utaRight, mean: utaMean, uma_pi: dop.umaPi, mca_pi: dop.mcaPi, cpr: (dop.mcaPi && dop.umaPi && +dop.umaPi !== 0 ? (+dop.mcaPi / +dop.umaPi).toFixed(2) : '—'), dv_piv: dop.dvPiv, dv_waveform: dop.dvWave },
-        soft_markers: riskChecked['soft_markers'] !== false ? softMarkers : {},
+        doppler: {
+          lt: dop.utaLeft, rt: dop.utaRight, mean: utaMean, uma_pi: dop.umaPi, mca_pi: dop.mcaPi,
+          cpr: (dop.mcaPi && dop.umaPi && +dop.umaPi !== 0 ? (+dop.mcaPi / +dop.umaPi).toFixed(2) : '—'),
+          dv_piv: dop.dvPiv, dv_waveform: dop.dvWave,
+          mca_psv: dop.mcaPsv, mca_psv_expected: dopResult.mca_psv_expected, mca_psv_mom: dopResult.mca_psv_mom,
+          mca_anemia_category: dopResult.mca_anemia_category,
+        },
+        soft_markers: riskChecked['soft_markers'] !== false ? printedSoftMarkers : {},
         soft_marker_custom: softMarkerCustom,
+        print: { ...PRINT_DEFAULTS, ...printPrefs },
         summary, doctor_name: patient.refDoc, reg_no: sonologistIds.regNo, fmf_id: sonologistIds.fmfId
       }, { responseType: 'blob' })
       const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
@@ -622,6 +684,84 @@ export default function App() {
       alert('Could not generate PDF. Make sure the backend server is running at http://localhost:8000')
     }
   }
+
+  // Second-trimester aneuploidy soft markers: shown on the Biometry & Anatomy tab
+  // and on Risk Engines → Soft Markers (same state, same print switches).
+  const softMarkersCard = (
+    <Section
+      title="Aneuploidy Soft Markers (2nd Trimester)"
+      icon={Activity}
+      rightElement={
+        <PrintToggle
+          on={riskChecked.soft_markers !== false}
+          onToggle={() => setRiskChecked(c => ({ ...c, soft_markers: c.soft_markers === false }))}
+          label={riskChecked.soft_markers !== false ? 'Print table' : 'Table hidden'}
+        />
+      }
+    >
+      <div style={{ fontSize: 12, color: '#cbd5e1', marginBottom: 16, background: 'rgba(30,41,59,0.5)', padding: '10px 14px', borderRadius: 8, border: '1px solid rgba(51,65,85,0.4)' }}>
+        💡 Abnormal findings print in red as "LR+ increased". Use 🖨 on a row to leave just that marker out of the PDF. Custom findings you add are saved for every patient.
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 10 }}>
+        {Object.entries(softMarkers).map(([mKey, mVal]) => {
+          const customOpts = softMarkerCustom[mKey] || []
+          const defaultOpts = ['Normal / Present', 'Normal (< 6mm)', 'Absent', 'Normal length', 'Three vessels present', 'Normal layout', 'Normal / Absent']
+          const allOpts = Array.from(new Set([mVal, ...defaultOpts, ...customOpts]))
+          return (
+            <div key={mKey} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '10px 14px', background: 'rgba(15,23,42,0.6)', borderRadius: 8, border: '1px solid rgba(51,65,85,0.4)' }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: pr(`sm.${mKey}`) ? '#e2e8f0' : '#64748b', minWidth: '220px', display: 'flex', alignItems: 'center', gap: 8 }}>{PT(`sm.${mKey}`)}{mKey}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'flex-end' }}>
+                {addingSoftMarkerKey === mKey ? (
+                  <div style={{ display: 'flex', gap: 6, width: '100%', maxWidth: '350px' }}>
+                    <input
+                      type="text"
+                      className="fmf-input"
+                      placeholder="Enter specific custom finding..."
+                      value={newSoftMarkerValue}
+                      onChange={e => setNewSoftMarkerValue(e.target.value)}
+                      style={{ height: 33, fontSize: 12 }}
+                    />
+                    <button type="button" onClick={() => saveNewSoftMarkerOption(mKey)} style={{ padding: '0 12px', background: '#10b981', color: 'white', borderRadius: 6, border: 'none', fontWeight: 600, fontSize: 12, cursor: 'pointer' }}>Save</button>
+                    <button type="button" onClick={() => setAddingSoftMarkerKey(null)} style={{ padding: '0 10px', background: '#475569', color: 'white', borderRadius: 6, border: 'none', fontSize: 12, cursor: 'pointer' }}>Cancel</button>
+                  </div>
+                ) : (
+                  <>
+                    <select
+                      className="fmf-select"
+                      value={mVal}
+                      onChange={e => setSoftMarkers(s => ({ ...s, [mKey]: e.target.value }))}
+                      style={{ maxWidth: '320px', height: 34, fontSize: 12 }}
+                    >
+                      {allOpts.map((opt, idx) => (
+                        <option key={idx} value={opt}>{opt}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => { setAddingSoftMarkerKey(mKey); setNewSoftMarkerValue(''); }}
+                      style={{ padding: '6px 12px', background: 'rgba(168,85,247,0.15)', color: '#c084fc', border: '1px solid rgba(168,85,247,0.4)', borderRadius: 6, fontSize: 11, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                    >
+                      + Add Custom Finding
+                    </button>
+                    {customOpts.includes(mVal) && (
+                      <button
+                        type="button"
+                        title="Delete this custom option from storage"
+                        onClick={() => { deleteSoftMarkerOption(mKey, mVal); setSoftMarkers(s => ({ ...s, [mKey]: defaultOpts[0] })); }}
+                        style={{ padding: '6px 10px', background: 'rgba(239,68,68,0.15)', color: '#f87171', border: '1px solid rgba(239,68,68,0.4)', borderRadius: 6, fontSize: 12, cursor: 'pointer' }}
+                      >
+                        🗑️ Delete Option
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </Section>
+  )
 
   if (currentPage === 'home') return (
     <>
@@ -651,11 +791,11 @@ export default function App() {
           <Section title="Patient Details" icon={User}>
             <Field label="Patient Name" value={patient.name} onChange={(v:string) => setPatient(p => ({...p, name: v}))} />
             <Field label="Patient ID" value={patient.id} onChange={(v:string) => setPatient(p => ({...p, id: v}))} />
-            <Field label="Referring Doctor" value={patient.refDoc} onChange={(v:string) => setPatient(p => ({...p, refDoc: v}))} />
+            <Field label="Referring Doctor" value={patient.refDoc} onChange={(v:string) => setPatient(p => ({...p, refDoc: v}))} extra={PT('pt.refdoc')} />
             <Field label="Exam Date" value={patient.examDate} onChange={(v:string) => setPatient(p => ({...p, examDate: v}))} />
           </Section>
 
-          <Section title="Gestational Age" icon={Calendar}>
+          <Section title="Gestational Age" icon={Calendar} rightElement={PT('pt.lmp', pr('pt.lmp') ? 'Print LMP' : 'LMP hidden')}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
               <div>
                 <label style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 4 }}>GA LMP (Weeks)</label>
@@ -679,11 +819,11 @@ export default function App() {
                   <input className="fmf-input" type="number" value={patient.gaDaysScan} onChange={e=>setPatient(p=>({...p, gaDaysScan:+e.target.value}))} style={{ borderColor: 'rgba(14,165,233,0.4)' }} />
                 </div>
               </div>
-              <Field label="EDD by Scan" value={patient.eddScan} onChange={(v:string) => setPatient(p=>({...p, eddScan:v}))} />
+              <Field label="EDD by Scan" value={patient.eddScan} onChange={(v:string) => setPatient(p=>({...p, eddScan:v}))} extra={PT('pt.eddscan')} />
             </div>
           </Section>
 
-          <Section title="Fetal Details" icon={Heart}>
+          <Section title="Fetal Details" icon={Heart} rightElement={PT('sec.fetal', pr('sec.fetal') ? 'Print section' : 'Section hidden')}>
             {[
               { label: 'Fetal Number', key: 'number', opts: ['SINGLE', 'TWIN A', 'TWIN B', 'TRIPLET A'] },
               { label: 'Cardiac Activity', key: 'cardiac', opts: ['SEEN', 'NOT SEEN', 'IRREGULAR'] },
@@ -692,7 +832,7 @@ export default function App() {
               { label: 'Liquor (AFI)', key: 'liquor', opts: ['NORMAL', 'REDUCED', 'INCREASED', 'ABSENT'] },
             ].map(({ label, key, opts }) => (
               <div key={key} style={{ marginBottom: 10 }}>
-                <label style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.06em' }}>{label}</label>
+                <label style={{ fontSize: 11, color: '#94a3b8', display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.06em' }}><span>{label}</span>{PT(`fd.${key}`)}</label>
                 <select className="fmf-select" value={(fetalDetails as any)[key]} onChange={e => setFetalDetails(d => ({...d, [key]: e.target.value}))}>
                   {opts.map(o => <option key={o}>{o}</option>)}
                 </select>
@@ -707,14 +847,16 @@ export default function App() {
             </div>
 
             <div style={{ borderTop: '1px solid rgba(51,65,85,0.5)', paddingTop: 10, marginTop: 10 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#0ea5e9', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>Placenta & Cervix</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#0ea5e9', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span>Placenta & Cervix</span>{PT('sec.placenta', pr('sec.placenta') ? 'Print block' : 'Block hidden')}
+              </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
                 <div>
-                  <label className="field-label">Dist. from Int. Os</label>
+                  <label className="field-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span>Dist. from Int. Os</span>{PT('pl.dist')}</label>
                   <input className="fmf-input" type="number" step="0.01" placeholder="e.g. 1.88 cm" value={placentaExt.dist} onChange={e=>setPlacentaExt(p=>({...p,dist:e.target.value}))} />
                 </div>
                 <div>
-                  <label className="field-label">Myometrial Interface</label>
+                  <label className="field-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span>Myometrial Interface</span>{PT('fd.myometrial')}</label>
                   <select className="fmf-select" value={placentaExt.myometrial} onChange={e=>setPlacentaExt(p=>({...p,myometrial:e.target.value}))}>
                     <option value="yes">Yes — Defined</option>
                     <option value="no">No — Indistinct</option>
@@ -723,7 +865,7 @@ export default function App() {
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <div>
-                  <label className="field-label">Cervical Length</label>
+                  <label className="field-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span>Cervical Length</span>{PT('pl.cervix')}</label>
                   <input className="fmf-input" type="number" step="0.01" placeholder="e.g. 2.84 cm" value={placentaExt.cervixLength} onChange={e=>setPlacentaExt(p=>({...p,cervixLength:e.target.value}))} />
                 </div>
                 <div>
@@ -733,6 +875,10 @@ export default function App() {
                     <option value="open">Open ⚠</option>
                   </select>
                 </div>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8, alignItems: 'center', fontSize: 10, color: '#64748b' }}>
+                <span>Also print:</span>
+                {PT('pl.site', 'Placental site')}{PT('pl.uterus', 'Uterus: Normal')}{PT('pl.adnexa', 'Adnexa: Normal')}
               </div>
             </div>
           </Section>
@@ -755,7 +901,9 @@ export default function App() {
             ))}
           </div>
           {tab === 'scan' && <>
-            <Section title="2. Fetal Biometry (FMF 50th Centile Defaults)" icon={Activity} rightElement={
+            <Section title="Fetal Biometry" icon={Activity} rightElement={
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              {PT('sec.biometry', pr('sec.biometry') ? 'Print section' : 'Section hidden')}
               <button 
                 type="button" 
                 onClick={setBiometryToMeans}
@@ -763,25 +911,31 @@ export default function App() {
               >
                 <RefreshCw size={11} /> Fill Means
               </button>
+              </div>
             }>
-              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 12, background: 'rgba(14, 165, 233, 0.1)', padding: '6px 12px', borderRadius: 6, border: '1px solid rgba(14, 165, 233, 0.2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>ℹ️ Inputs default to expected 50th centile for <b>{patient.gaWeeksScan}w {patient.gaDaysScan}d</b>.</span>
+              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 12, background: 'rgba(14, 165, 233, 0.1)', padding: '6px 12px', borderRadius: 6, border: '1px solid rgba(14, 165, 233, 0.2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <span>ℹ️ Grey numbers are the expected 50th centile for <b>{patient.gaWeeksScan}w {patient.gaDaysScan}d</b>. Empty rows are left out of the PDF.</span>
+                <span style={{ display: 'flex', gap: 6 }}>
+                  {PT('bio.EFW', 'EFW row')}
+                  {PT('bio.unmeasured_means', pr('bio.unmeasured_means') ? 'Printing means for empty rows' : 'Means for empty rows: off')}
+                </span>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 20px' }}>
-                <BiometryRow label="BPD" value={bm.bpd} onChange={(v:string)=>setBm(b=>({...b,bpd:v}))} z={bio.bpd_z} p={bio.bpd_p} onBlur={calculate} meanVal={expectedMeans.bpd} />
-                <BiometryRow label="HC" value={bm.hc} onChange={(v:string)=>setBm(b=>({...b,hc:v}))} z={bio.hc_z} p={bio.hc_p} onBlur={calculate} meanVal={expectedMeans.hc} />
-                <BiometryRow label="AC" value={bm.ac} onChange={(v:string)=>setBm(b=>({...b,ac:v}))} z={bio.ac_z} p={bio.ac_p} onBlur={calculate} meanVal={expectedMeans.ac} />
-                <BiometryRow label="FL" value={bm.fl} onChange={(v:string)=>setBm(b=>({...b,fl:v}))} z={bio.fl_z} p={bio.fl_p} onBlur={calculate} meanVal={expectedMeans.fl} />
-                <BiometryRow label="HL" value={bm.hl} onChange={(v:string)=>setBm(b=>({...b,hl:v}))} onBlur={()=>{}} meanVal={expectedMeans.hl} />
-                <BiometryRow label="CRL" value={bm.crl} onChange={(v:string)=>setBm(b=>({...b,crl:v}))} onBlur={()=>{}} meanVal={expectedMeans.crl} />
+                <BiometryRow printToggle={PT('bio.BPD')} label="BPD" value={bm.bpd} onChange={(v:string)=>setBm(b=>({...b,bpd:v}))} z={bio.bpd_z} p={bio.bpd_p} onBlur={calculate} meanVal={expectedMeans.bpd} />
+                <BiometryRow printToggle={PT('bio.HC')} label="HC" value={bm.hc} onChange={(v:string)=>setBm(b=>({...b,hc:v}))} z={bio.hc_z} p={bio.hc_p} onBlur={calculate} meanVal={expectedMeans.hc} />
+                <BiometryRow printToggle={PT('bio.AC')} label="AC" value={bm.ac} onChange={(v:string)=>setBm(b=>({...b,ac:v}))} z={bio.ac_z} p={bio.ac_p} onBlur={calculate} meanVal={expectedMeans.ac} />
+                <BiometryRow printToggle={PT('bio.FL')} label="FL" value={bm.fl} onChange={(v:string)=>setBm(b=>({...b,fl:v}))} z={bio.fl_z} p={bio.fl_p} onBlur={calculate} meanVal={expectedMeans.fl} />
+                <BiometryRow printToggle={PT('bio.HL')} label="HL" value={bm.hl} onChange={(v:string)=>setBm(b=>({...b,hl:v}))} onBlur={()=>{}} meanVal={expectedMeans.hl} />
+                <BiometryRow printToggle={PT('bio.CRL')} label="CRL" value={bm.crl} onChange={(v:string)=>setBm(b=>({...b,crl:v}))} onBlur={()=>{}} meanVal={expectedMeans.crl} />
               </div>
             </Section>
 
             {/* Anatomy Sections */}
             <div style={{ margin: '14px 0 6px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ fontSize: 12, color: '#cbd5e1', fontWeight: 600 }}>
-                Anatomy Evaluation Protocol <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 400 }}>— Custom findings saved via "+ Value" remain persistent & strictly isolated to that specific anatomical structure!</span>
+              <div style={{ fontSize: 12, color: '#cbd5e1', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                Anatomy {PT('sec.anatomy', pr('sec.anatomy') ? 'Print anatomy' : 'Anatomy hidden')}
+                <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 400 }}>Untick a structure to leave it out of the PDF. "+ Value" findings are saved per structure.</span>
               </div>
               <button
                 type="button"
@@ -1052,15 +1206,15 @@ export default function App() {
                   {section === 'Head' && (
                     <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px dashed rgba(51,65,85,0.6)', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                       <div>
-                        <label style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 3 }}>Lateral Vent. (mm)</label>
+                        <label style={{ fontSize: 11, color: '#94a3b8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}><span>Lateral Vent. (mm)</span>{PT('anat.lv')}</label>
                         <input className="fmf-input" placeholder="e.g. < 10.0" value={customMeasures.lv} onChange={e=>setCustomMeasures(c=>({...c,lv:e.target.value}))} style={{ padding: '6px 10px', fontSize: 12 }} />
                       </div>
                       <div>
-                        <label style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 3 }}>Nuchal Thick. (mm)</label>
+                        <label style={{ fontSize: 11, color: '#94a3b8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}><span>Nuchal Thick. (mm)</span>{PT('anat.nt')}</label>
                         <input className="fmf-input" placeholder="e.g. < 6.0" value={customMeasures.nt} onChange={e=>setCustomMeasures(c=>({...c,nt:e.target.value}))} style={{ padding: '6px 10px', fontSize: 12 }} />
                       </div>
                       <div>
-                        <label style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 3 }}>Cisterna Magna (mm)</label>
+                        <label style={{ fontSize: 11, color: '#94a3b8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}><span>Cisterna Magna (mm)</span>{PT('anat.cm')}</label>
                         <input className="fmf-input" placeholder="e.g. 2.0 - 10.0" value={customMeasures.cm} onChange={e=>setCustomMeasures(c=>({...c,cm:e.target.value}))} style={{ padding: '6px 10px', fontSize: 12 }} />
                       </div>
                     </div>
@@ -1069,7 +1223,9 @@ export default function App() {
               )
             })}
 
-            <Section title="5. Summary / Remarks & Impression">
+            {softMarkersCard}
+
+            <Section title="Summary / Remarks & Impression" rightElement={PT('sec.summary', pr('sec.summary') ? 'Print' : 'Hidden')}>
               <textarea
                 className="fmf-input"
                 rows={4}
@@ -1082,10 +1238,13 @@ export default function App() {
           </>}
 
           {tab === 'doppler' && (
-            <Section title="Doppler Assessment" icon={Stethoscope}>
+            <Section title="Doppler Assessment" icon={Stethoscope} rightElement={PT('sec.doppler', pr('sec.doppler') ? 'Print section' : 'Section hidden')}>
+              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 14 }}>
+                Each 🖨 switch controls one row (and its chart) in the PDF. Empty values are left out automatically.
+              </div>
               <div style={{ marginBottom: 20 }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: '#f1f5f9', marginBottom: 12 }}>
-                  Uterine Artery Pulsatilization Index (UtA PI)
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#f1f5f9', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  Uterine Artery Pulsatility Index (UtA PI) {PT('dop.uta')}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, marginBottom: 10 }}>
                   <div>
@@ -1106,8 +1265,8 @@ export default function App() {
               </div>
 
               <div style={{ borderTop: '1px solid rgba(51,65,85,0.5)', paddingTop: 16, marginBottom: 12 }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: '#f1f5f9', marginBottom: 12 }}>
-                  MCA - Peak Systolic Velocity (Fetal Anemia Assessment)
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#f1f5f9', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  MCA - Peak Systolic Velocity (Fetal Anemia Assessment) {PT('dop.mca_psv')}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                   <div>
@@ -1141,15 +1300,15 @@ export default function App() {
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, marginBottom: 14 }}>
                   <div>
-                    <label style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 4 }}>Umbilical Artery PI (UmA PI)</label>
+                    <label style={{ fontSize: 11, color: '#94a3b8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, marginBottom: 4 }}><span>Umbilical Artery PI (UmA PI)</span>{PT('dop.uma')}</label>
                     <input className="fmf-input" type="number" step="0.01" placeholder="Mean ~1.05" value={dop.umaPi} onChange={e=>setDop(d=>({...d, umaPi:e.target.value}))} />
                   </div>
                   <div>
-                    <label style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 4 }}>Middle Cerebral Artery PI (MCA PI)</label>
+                    <label style={{ fontSize: 11, color: '#94a3b8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, marginBottom: 4 }}><span>Middle Cerebral Artery PI (MCA PI)</span>{PT('dop.mca')}</label>
                     <input className="fmf-input" type="number" step="0.01" placeholder="Mean ~1.85" value={dop.mcaPi} onChange={e=>setDop(d=>({...d, mcaPi:e.target.value}))} />
                   </div>
                   <div>
-                    <label style={{ fontSize: 11, color: '#38bdf8', display: 'block', marginBottom: 4 }}>Cerebroplacental Ratio (CPR = MCA/UmA)</label>
+                    <label style={{ fontSize: 11, color: '#38bdf8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, marginBottom: 4 }}><span>Cerebroplacental Ratio (CPR = MCA/UmA)</span>{PT('dop.cpr')}</label>
                     <div className="fmf-input" style={{ padding: '8px 12px', background: 'rgba(56,189,248,0.1)', borderColor: 'rgba(56,189,248,0.3)', fontWeight: 700, color: '#38bdf8', height: 37, display: 'flex', alignItems: 'center' }}>
                       {dop.mcaPi && dop.umaPi && +dop.umaPi !== 0 ? (+dop.mcaPi / +dop.umaPi).toFixed(2) : '—'} 
                       {dop.mcaPi && dop.umaPi && +dop.umaPi !== 0 && (+dop.mcaPi / +dop.umaPi) < 1.08 && (
@@ -1161,7 +1320,7 @@ export default function App() {
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 12, padding: 14, background: 'rgba(15,23,42,0.6)', borderRadius: 10, border: '1px solid rgba(51,65,85,0.4)' }}>
                   <div>
-                    <label style={{ fontSize: 11, color: '#f43f5e', display: 'block', marginBottom: 4 }}>Ductus Venosus PIV</label>
+                    <label style={{ fontSize: 11, color: '#f43f5e', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, marginBottom: 4 }}><span>Ductus Venosus PIV</span>{PT('dop.dv')}</label>
                     <input className="fmf-input" type="number" step="0.01" placeholder="Mean ~0.50" value={dop.dvPiv} onChange={e=>setDop(d=>({...d, dvPiv:e.target.value}))} />
                   </div>
                   <div>
@@ -1568,80 +1727,7 @@ export default function App() {
               )}
 
               {/* TRISOMY TEMPLATE SOFT MARKERS */}
-              {riskSubTab === 'soft_markers' && (
-                <Section
-                  title="Trisomy Template Aneuploidy Soft Markers (2nd Trimester Screening)"
-                  icon={Activity}
-                  rightElement={
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: riskChecked.soft_markers !== false ? '#a855f7' : '#94a3b8', cursor: 'pointer', background: 'rgba(15, 23, 42, 0.9)', padding: '4px 10px', borderRadius: 6, border: `1px solid ${riskChecked.soft_markers !== false ? '#a855f7' : '#475569'}` }}>
-                      <input type="checkbox" checked={riskChecked.soft_markers !== false} onChange={e => setRiskChecked(c => ({ ...c, soft_markers: e.target.checked }))} style={{ cursor: 'pointer', accentColor: '#a855f7', width: 15, height: 15 }} />
-                      <span>Include in Exported PDF Report</span>
-                    </label>
-                  }
-                >
-                  <div style={{ fontSize: 12, color: '#cbd5e1', marginBottom: 16, background: 'rgba(30,41,59,0.5)', padding: '10px 14px', borderRadius: 8, border: '1px solid rgba(51,65,85,0.4)' }}>
-                    💡 <b>Clinical Guidance:</b> Assess ultrasound soft markers for fetal aneuploidy screening. Custom findings are saved specifically to their anatomical marker in persistent local storage—you can easily add new findings or delete obsolete entries with a single click.
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 10 }}>
-                    {Object.entries(softMarkers).map(([mKey, mVal]) => {
-                      const customOpts = softMarkerCustom[mKey] || []
-                      const defaultOpts = ['Normal / Present', 'Normal (< 6mm)', 'Absent', 'Normal length', 'Three vessels present', 'Normal layout', 'Normal / Absent']
-                      const allOpts = Array.from(new Set([mVal, ...defaultOpts, ...customOpts]))
-                      return (
-                        <div key={mKey} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '10px 14px', background: 'rgba(15,23,42,0.6)', borderRadius: 8, border: '1px solid rgba(51,65,85,0.4)' }}>
-                          <span style={{ fontSize: 13, fontWeight: 600, color: '#e2e8f0', minWidth: '240px' }}>{mKey}</span>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'flex-end' }}>
-                            {addingSoftMarkerKey === mKey ? (
-                              <div style={{ display: 'flex', gap: 6, width: '100%', maxWidth: '350px' }}>
-                                <input
-                                  type="text"
-                                  className="fmf-input"
-                                  placeholder="Enter specific custom finding..."
-                                  value={newSoftMarkerValue}
-                                  onChange={e => setNewSoftMarkerValue(e.target.value)}
-                                  style={{ height: 33, fontSize: 12 }}
-                                />
-                                <button type="button" onClick={() => saveNewSoftMarkerOption(mKey)} style={{ padding: '0 12px', background: '#10b981', color: 'white', borderRadius: 6, border: 'none', fontWeight: 600, fontSize: 12, cursor: 'pointer' }}>Save</button>
-                                <button type="button" onClick={() => setAddingSoftMarkerKey(null)} style={{ padding: '0 10px', background: '#475569', color: 'white', borderRadius: 6, border: 'none', fontSize: 12, cursor: 'pointer' }}>Cancel</button>
-                              </div>
-                            ) : (
-                              <>
-                                <select
-                                  className="fmf-select"
-                                  value={mVal}
-                                  onChange={e => setSoftMarkers(s => ({ ...s, [mKey]: e.target.value }))}
-                                  style={{ maxWidth: '320px', height: 34, fontSize: 12 }}
-                                >
-                                  {allOpts.map((opt, idx) => (
-                                    <option key={idx} value={opt}>{opt}</option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  onClick={() => { setAddingSoftMarkerKey(mKey); setNewSoftMarkerValue(''); }}
-                                  style={{ padding: '6px 12px', background: 'rgba(168,85,247,0.15)', color: '#c084fc', border: '1px solid rgba(168,85,247,0.4)', borderRadius: 6, fontSize: 11, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
-                                >
-                                  + Add Custom Finding
-                                </button>
-                                {customOpts.includes(mVal) && (
-                                  <button
-                                    type="button"
-                                    title="Delete this custom option from storage"
-                                    onClick={() => { deleteSoftMarkerOption(mKey, mVal); setSoftMarkers(s => ({ ...s, [mKey]: defaultOpts[0] })); }}
-                                    style={{ padding: '6px 10px', background: 'rgba(239,68,68,0.15)', color: '#f87171', border: '1px solid rgba(239,68,68,0.4)', borderRadius: 6, fontSize: 12, cursor: 'pointer' }}
-                                  >
-                                    🗑️ Delete Option
-                                  </button>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </Section>
-              )}
+              {riskSubTab === 'soft_markers' && softMarkersCard}
             </div>
           )}
         </div>
@@ -1703,6 +1789,10 @@ export default function App() {
                       {label}
                     </label>
                   ))}
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: pr('growth.table') ? '#e2e8f0' : '#64748b', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={pr('growth.table')} onChange={() => togglePrint('growth.table')} style={{ accentColor: '#0284c7', width: 15, height: 15 }} />
+                    Repeat biometry table above the curves
+                  </label>
                 </div>
               </div>
 
@@ -1746,6 +1836,12 @@ export default function App() {
             <Field label="Registration Number" value={sonologistIds.regNo} onChange={(v:string)=>setSonologistIds(s=>({...s, regNo:v}))} />
             <Field label="FMF Certified ID" value={sonologistIds.fmfId} onChange={(v:string)=>setSonologistIds(s=>({...s, fmfId:v}))} />
             <div style={{ marginTop: 16 }}>
+              {hiddenCount > 0 && (
+                <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span>🖨 {hiddenCount} print {hiddenCount === 1 ? 'choice' : 'choices'} changed from default</span>
+                  <button type="button" onClick={() => setPrintPrefs({})} style={{ background: 'transparent', border: 'none', color: '#38bdf8', fontSize: 11, cursor: 'pointer', textDecoration: 'underline' }}>Reset</button>
+                </div>
+              )}
               <button className="btn-success" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px', fontSize: 14, fontWeight: 700 }} onClick={generatePdf}>
                 <Printer size={16} /> Generate Diagnostic PDF
               </button>
