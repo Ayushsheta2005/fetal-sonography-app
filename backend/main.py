@@ -154,10 +154,6 @@ class ReportInput(BaseModel):
 
 # ─── Endpoints ────────────────────────────────────────────────────────────────
 
-@app.get("/health")
-def health():
-    return {"status": "ok", "version": "1.0.0"}
-
 @app.post("/calculate/biometry", response_model=BiometryResult)
 def calculate_biometry(data: BiometryInput):
     r = BiometryResult()
