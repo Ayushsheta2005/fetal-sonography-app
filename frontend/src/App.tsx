@@ -7,6 +7,7 @@ import {
 import NavBar from './components/NavBar'
 import HomePage from './pages/HomePage'
 import HistoryPage from './pages/HistoryPage'
+import { CLINIC } from './config/clinic'
 
 const API = (import.meta.env.VITE_BACKEND_URL as string) || 'http://localhost:8000'
 
@@ -186,11 +187,14 @@ export default function App() {
 
   // Patient details
   const [patient, setPatient] = useState({
-    name: 'SAYTI BOSH', id: '124523-C3AA', refDoc: 'DR MAHESH SHETA',
+    name: 'SAYTI BOSH', id: '124523-C3AA', refDoc: CLINIC.sonologist.name as string,
     examDate: '16/07/2026', lmp: '08/02/2026', eddLmp: '15/11/2026',
     gaWeeks: 22, gaDays: 4,
     gaWeeksScan: 22, gaDaysScan: 6, eddScan: '13/11/2026',
     fhrBpm: 156
+  })
+  const [sonologistIds, setSonologistIds] = useState<{ regNo: string; fmfId: string }>({
+    regNo: CLINIC.sonologist.regNo, fmfId: CLINIC.sonologist.fmfId,
   })
 
   // Fetal details
@@ -610,7 +614,7 @@ export default function App() {
         doppler: { lt: dop.utaLeft, rt: dop.utaRight, mean: utaMean, uma_pi: dop.umaPi, mca_pi: dop.mcaPi, cpr: (dop.mcaPi && dop.umaPi && +dop.umaPi !== 0 ? (+dop.mcaPi / +dop.umaPi).toFixed(2) : '—'), dv_piv: dop.dvPiv, dv_waveform: dop.dvWave },
         soft_markers: riskChecked['soft_markers'] !== false ? softMarkers : {},
         soft_marker_custom: softMarkerCustom,
-        summary, doctor_name: patient.refDoc, reg_no: 'G-10577', fmf_id: '131606'
+        summary, doctor_name: patient.refDoc, reg_no: sonologistIds.regNo, fmf_id: sonologistIds.fmfId
       }, { responseType: 'blob' })
       const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
       const a = document.createElement('a')
@@ -1726,8 +1730,8 @@ export default function App() {
 
           <Section title="Sonologist Signature">
             <Field label="Doctor Name" value={patient.refDoc} onChange={(v:string)=>setPatient(p=>({...p, refDoc:v}))} />
-            <Field label="Registration Number" value="G-10577" onChange={()=>{}} />
-            <Field label="FMF Certified ID" value="131606" onChange={()=>{}} />
+            <Field label="Registration Number" value={sonologistIds.regNo} onChange={(v:string)=>setSonologistIds(s=>({...s, regNo:v}))} />
+            <Field label="FMF Certified ID" value={sonologistIds.fmfId} onChange={(v:string)=>setSonologistIds(s=>({...s, fmfId:v}))} />
             <div style={{ marginTop: 16 }}>
               <button className="btn-success" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px', fontSize: 14, fontWeight: 700 }} onClick={generatePdf}>
                 <Printer size={16} /> Generate Diagnostic PDF
