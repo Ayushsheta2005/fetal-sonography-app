@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from 'react'
 import axios from 'axios'
 import { Search, Baby, FileText, Filter, ChevronLeft, ChevronRight, Download, RefreshCw, Calendar, X } from 'lucide-react'
 
+import EfwBadge, { EFW_COLORS, type EfwCategory } from '../components/EfwBadge'
+
 const API = (import.meta.env.VITE_BACKEND_URL as string) || 'http://localhost:8000'
 
 interface Report {
@@ -11,6 +13,8 @@ interface Report {
   patient_name: string
   ga_days: number
   efw_grams: number | null
+  efw_centile?: number | null
+  efw_category?: EfwCategory | null
   report_data?: Record<string, unknown>
 }
 
@@ -24,18 +28,6 @@ function gaLabel(days: number) {
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
-}
-
-function EfwBadge({ efw }: { efw: number | null }) {
-  if (!efw) return <span style={{ fontSize: 11, color: '#475569' }}>EFW: —</span>
-  const color = efw < 2500 ? '#f87171' : efw > 4000 ? '#fbbf24' : '#34d399'
-  const label = efw < 2500 ? 'SGA' : efw > 4000 ? 'LGA' : 'AGA'
-  return (
-    <span style={{
-      background: `${color}22`, border: `1px solid ${color}55`,
-      color, padding: '3px 10px', borderRadius: 12, fontSize: 11, fontWeight: 700
-    }}>{label} · {Math.round(efw)}g</span>
-  )
 }
 
 export default function HistoryPage() {
@@ -80,10 +72,8 @@ export default function HistoryPage() {
     }
 
     // EFW category filter
-    if (efwFilter !== 'all' && r.efw_grams) {
-      const cat = r.efw_grams < 2500 ? 'SGA' : r.efw_grams > 4000 ? 'LGA' : 'AGA'
-      if (cat !== efwFilter) return false
-    }
+    // (FMF EFW centile for GA; scans without a centile are excluded when filtering)
+    if (efwFilter !== 'all' && r.efw_category !== efwFilter) return false
 
     // GA range filter
     const gaWeeks = r.ga_days ? r.ga_days / 7 : null
@@ -192,7 +182,7 @@ export default function HistoryPage() {
             {/* EFW Category */}
             <div style={{ display: 'flex', gap: 4 }}>
               {(['all', 'SGA', 'AGA', 'LGA'] as const).map(e => {
-                const color = e === 'SGA' ? '#f87171' : e === 'LGA' ? '#fbbf24' : e === 'AGA' ? '#34d399' : '#94a3b8'
+                const color = e === 'all' ? '#94a3b8' : EFW_COLORS[e]
                 return (
                   <button key={e} type="button"
                     onClick={() => { setEfwFilter(e); setPage(1) }}
@@ -282,7 +272,7 @@ export default function HistoryPage() {
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <EfwBadge efw={r.efw_grams} />
+                  <EfwBadge efw={r.efw_grams} centile={r.efw_centile} category={r.efw_category} />
                   <button
                     type="button"
                     onClick={() => regenPdf(r)}

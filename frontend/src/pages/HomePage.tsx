@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import axios from 'axios'
 import { Baby, FileText, Activity, Users, Calendar, TrendingUp, ChevronRight, Clock } from 'lucide-react'
 
+import EfwBadge, { type EfwCategory } from '../components/EfwBadge'
+
 const API = (import.meta.env.VITE_BACKEND_URL as string) || 'http://localhost:8000'
 
 type Page = 'home' | 'scan' | 'history'
@@ -13,6 +15,8 @@ interface Report {
   patient_name: string
   ga_days: number
   efw_grams: number | null
+  efw_centile?: number | null
+  efw_category?: EfwCategory | null
 }
 
 interface HomePageProps {
@@ -22,18 +26,6 @@ interface HomePageProps {
 function gaLabel(days: number) {
   if (!days) return '—'
   return `${Math.floor(days / 7)}w ${days % 7}d`
-}
-
-function efwBadge(efw: number | null) {
-  if (!efw) return null
-  const color = efw < 2500 ? '#f87171' : efw > 4000 ? '#fbbf24' : '#34d399'
-  const label = efw < 2500 ? 'SGA' : efw > 4000 ? 'LGA' : 'AGA'
-  return (
-    <span style={{
-      background: `${color}22`, border: `1px solid ${color}55`,
-      color, padding: '2px 8px', borderRadius: 12, fontSize: 10, fontWeight: 700
-    }}>{label} {Math.round(efw)}g</span>
-  )
 }
 
 function timeAgo(isoStr: string) {
@@ -243,7 +235,7 @@ export default function HomePage({ onNavigate }: HomePageProps) {
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {efwBadge(r.efw_grams)}
+                  <EfwBadge efw={r.efw_grams} centile={r.efw_centile} category={r.efw_category} size="sm" />
                   <span style={{ fontSize: 10, color: '#475569' }}>{timeAgo(r.created_at)}</span>
                 </div>
               </div>

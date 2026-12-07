@@ -371,6 +371,18 @@ def remove_custom_finding(data: CustomFindingInput):
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
+def efw_classification(efw_g: Optional[float], ga_days: Optional[float]):
+    """FMF EFW centile for the scan's GA -> (centile, 'SGA' <10th | 'AGA' | 'LGA' >90th).
+    Returns (None, None) when EFW is missing or GA is outside the FMF EFW model (< 150 days)."""
+    try:
+        z = FMFEngine.efw_zscore(float(efw_g), float(ga_days)) if efw_g and ga_days else None
+    except (TypeError, ValueError):
+        z = None
+    if z is None:
+        return None, None
+    centile = round(FMFEngine.get_centile(z), 1)
+    return centile, ("SGA" if centile < 10 else "LGA" if centile > 90 else "AGA")
+
 @app.get("/db/reports")
 def get_recent_reports(limit: int = 50):
     """Retrieve recent clinical scan history from Postgres cloud archive."""
@@ -379,7 +391,10 @@ def get_recent_reports(limit: int = 50):
         rows, _ = db.request("GET", "scan_reports", params={
             "select": "id,created_at,patient_id,patient_name,ga_days,efw_grams,report_data",
             "order": "created_at.desc", "limit": str(limit)})
-        return {"reports": rows or []}
+        rows = rows or []
+        for r in rows:
+            r["efw_centile"], r["efw_category"] = efw_classification(r.get("efw_grams"), r.get("ga_days"))
+        return {"reports": rows}
     except Exception as e:
         return {"reports": [], "error": str(e)}
 
