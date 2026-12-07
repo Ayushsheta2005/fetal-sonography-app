@@ -54,6 +54,96 @@ def section_banner(title_text: str, styles: dict) -> Table:
     return t
 
 
+# (ref_table_50th, v_min, v_max, centiles_to_draw, unit, w_min, w_max, w_step)
+REF_MAP = {
+    'bpd':    ({14:26, 18:42, 22:54, 26:66, 30:78, 34:86, 38:93, 42:98}, 0.0, 120.0, [10, 90], "mm", 14.0, 42.0, 4),
+    'hc':     ({14:100, 18:152, 22:198, 26:241, 30:281, 34:314, 38:339, 42:354}, 0.0, 400.0, [10, 90], "mm", 14.0, 42.0, 4),
+    'ac':     ({14:85, 18:132, 22:175, 26:220, 30:263, 34:305, 38:341, 42:365}, 0.0, 450.0, [10, 90], "mm", 14.0, 42.0, 4),
+    'fl':     ({14:15, 18:27, 22:39, 26:50, 30:60, 34:68, 38:75, 42:80}, 0.0, 100.0, [10, 90], "mm", 14.0, 42.0, 4),
+    'efw':    ({22:480, 24:670, 26:910, 28:1210, 30:1560, 32:1950, 34:2380, 36:2830, 38:3280, 40:3650, 42:3900}, 0.0, 5500.0, [5, 10, 90, 95], "g", 22.0, 42.0, 4),
+    'uma_pi': ({20:1.30, 24:1.18, 28:1.05, 32:0.95, 36:0.86, 40:0.78}, 0.0, 1.8, [5, 95], "PI", 20.0, 40.0, 4),
+    'mca_pi': ({20:1.55, 24:1.80, 28:2.05, 32:2.10, 36:1.85, 40:1.50}, 0.0, 3.0, [5, 95], "PI", 20.0, 40.0, 4),
+    'cpr':    ({20:1.25, 24:1.60, 28:1.95, 32:2.15, 36:2.00, 40:1.75}, 0.0, 3.5, [5, 95], "Ratio", 20.0, 40.0, 4),
+    'uta_pi': ({20:1.18, 24:0.95, 28:0.82, 32:0.75, 36:0.70, 40:0.68}, 0.0, 2.2, [5, 95], "PI", 20.0, 40.0, 4),
+    'dv_piv': ({20:0.65, 24:0.60, 28:0.56, 32:0.52, 36:0.50, 40:0.48}, 0.0, 1.5, [5, 95], "PIV", 20.0, 40.0, 4),
+    'nt':     ({45:1.2, 50:1.3, 55:1.4, 60:1.5, 65:1.7, 70:1.8, 75:2.0, 80:2.1, 84:2.2}, 0.0, 4.0, [5, 95], "mm", 45.0, 85.0, 10),
+}
+
+# Centile multipliers applied to the 50th-centile tables above (same as the charts).
+CENTILE_MULTS = {5: 0.76, 10: 0.86, 90: 1.14, 95: 1.24}
+
+
+def ref_median(param_key: str, ga_weeks: float) -> Optional[float]:
+    """Linear interpolation of the 50th centile; None outside the table's GA range."""
+    table = REF_MAP[param_key][0]
+    weeks = sorted(table)
+    if ga_weeks is None or ga_weeks < weeks[0] or ga_weeks > weeks[-1]:
+        return None
+    for lo, hi in zip(weeks, weeks[1:]):
+        if lo <= ga_weeks <= hi:
+            return table[lo] + (table[hi] - table[lo]) * (ga_weeks - lo) / (hi - lo)
+    return table[weeks[-1]]
+
+
+def _num(v) -> Optional[float]:
+    try:
+        return float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+GREEN, RED, GREY = '#059669', '#dc2626', '#64748b'
+
+
+def doppler_status(param_key: str, value, ga_weeks: float) -> str:
+    """Status HTML for a Doppler index, judged against the GA-specific 5th/95th centiles."""
+    v = _num(value)
+    if v is None:
+        return '—'
+    med = ref_median(param_key, ga_weeks)
+    if med is None:
+        return f'<font color="{GREY}">No reference outside 20–40w</font>'
+    p5, p95 = med * CENTILE_MULTS[5], med * CENTILE_MULTS[95]
+    rng = f'5th–95th: {p5:.2f}–{p95:.2f}'
+    if param_key in ('uma_pi', 'uta_pi', 'dv_piv'):           # high is abnormal
+        if v > p95:
+            return f'<font color="{RED}"><b>⚠ Raised (&gt;95th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
+        return f'<font color="{GREEN}">Normal (≤95th centile)</font><br/><font size="7" color="{GREY}">{rng}</font>'
+    if param_key == 'cpr':                                    # low is abnormal
+        if v < p5:
+            return f'<font color="{RED}"><b>⚠ Low CPR (&lt;5th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
+        return f'<font color="{GREEN}">Normal CPR (≥5th centile)</font><br/><font size="7" color="{GREY}">{rng}</font>'
+    # mca_pi: low is abnormal (brain sparing)
+    if v < p5:
+        return f'<font color="{RED}"><b>⚠ Low (&lt;5th centile)</b></font><br/><font size="7" color="{GREY}">{rng}</font>'
+    return f'<font color="{GREEN}">Normal (≥5th centile)</font><br/><font size="7" color="{GREY}">{rng}</font>'
+
+
+def ga_weeks_from(data: dict) -> float:
+    """Scan GA in weeks from ga_days or the 'NNw Nd' ga_scan string (default 22w)."""
+    if data.get('ga_days'):
+        try:
+            return float(data['ga_days']) / 7.0
+        except (TypeError, ValueError):
+            pass
+    m = re.findall(r'(\d+(?:\.\d+)?)', str(data.get('ga_scan', '')))
+    if m:
+        return float(m[0]) + (float(m[1]) / 7.0 if len(m) > 1 else 0.0)
+    return 22.0
+
+
+NORMAL_SOFT_MARKER_PREFIXES = ('normal', 'absent', 'not seen', 'not present', 'no ', 'none', 'three vessel', 'present (normal)')
+
+
+def soft_marker_is_normal(marker: str, finding) -> bool:
+    """A finding is normal if it reads as normal/absent. Nasal bone is the exception:
+    there 'absent', 'not seen' or 'hypoplastic' is the abnormal finding."""
+    v = str(finding).strip().lower()
+    if 'nasal bone' in str(marker).lower():
+        return ('present' in v or v.startswith('normal')) and not any(w in v for w in ('absent', 'hypoplastic', 'not seen', 'short'))
+    return v in ('no', 'normal') or v.startswith(NORMAL_SOFT_MARKER_PREFIXES)
+
+
 def build_growth_chart(param_key: str, title_str: str, patient_ga: float, patient_val: Optional[float], patient_crl: Optional[float] = None) -> Drawing:
     """Generate authentic, aesthetic, compact FMF vector charts (252x144pt) for side-by-side display."""
     d = Drawing(252, 144)
@@ -70,20 +160,7 @@ def build_growth_chart(param_key: str, title_str: str, patient_ga: float, patien
     # Header title & centile legend subtitle
     d.add(String(10, 128, f"📈 {title_str}", fontName='Helvetica-Bold', fontSize=8.5, fillColor=colors.HexColor('#0055b8')))
     
-    # (ref_table_50th, v_min, v_max, centiles_to_draw, unit, w_min, w_max, w_step)
-    ref_map = {
-        'bpd':    ({14:26, 18:42, 22:54, 26:66, 30:78, 34:86, 38:93, 42:98}, 0.0, 120.0, [10, 90], "mm", 14.0, 42.0, 4),
-        'hc':     ({14:100, 18:152, 22:198, 26:241, 30:281, 34:314, 38:339, 42:354}, 0.0, 400.0, [10, 90], "mm", 14.0, 42.0, 4),
-        'ac':     ({14:85, 18:132, 22:175, 26:220, 30:263, 34:305, 38:341, 42:365}, 0.0, 450.0, [10, 90], "mm", 14.0, 42.0, 4),
-        'fl':     ({14:15, 18:27, 22:39, 26:50, 30:60, 34:68, 38:75, 42:80}, 0.0, 100.0, [10, 90], "mm", 14.0, 42.0, 4),
-        'efw':    ({22:480, 24:670, 26:910, 28:1210, 30:1560, 32:1950, 34:2380, 36:2830, 38:3280, 40:3650, 42:3900}, 0.0, 5500.0, [5, 10, 90, 95], "g", 22.0, 42.0, 4),
-        'uma_pi': ({20:1.30, 24:1.18, 28:1.05, 32:0.95, 36:0.86, 40:0.78}, 0.0, 1.8, [5, 95], "PI", 20.0, 40.0, 4),
-        'mca_pi': ({20:1.55, 24:1.80, 28:2.05, 32:2.10, 36:1.85, 40:1.50}, 0.0, 3.0, [5, 95], "PI", 20.0, 40.0, 4),
-        'cpr':    ({20:1.25, 24:1.60, 28:1.95, 32:2.15, 36:2.00, 40:1.75}, 0.0, 3.5, [5, 95], "Ratio", 20.0, 40.0, 4),
-        'uta_pi': ({20:1.18, 24:0.95, 28:0.82, 32:0.75, 36:0.70, 40:0.68}, 0.0, 2.2, [5, 95], "PI", 20.0, 40.0, 4),
-        'dv_piv': ({20:0.65, 24:0.60, 28:0.56, 32:0.52, 36:0.50, 40:0.48}, 0.0, 1.5, [5, 95], "PIV", 20.0, 40.0, 4),
-        'nt':     ({45:1.2, 50:1.3, 55:1.4, 60:1.5, 65:1.7, 70:1.8, 75:2.0, 80:2.1, 84:2.2}, 0.0, 4.0, [5, 95], "mm", 45.0, 85.0, 10),
-    }
+    ref_map = REF_MAP
     
     data_tuple = ref_map.get(param_key, ref_map['bpd'])
     ref_table, v_min, v_max, centiles_list, unit, w_min, w_max, w_step = data_tuple
@@ -119,7 +196,7 @@ def build_growth_chart(param_key: str, title_str: str, patient_ga: float, patien
     d.add(String(x_max - 68, y_min + 3, x_label, fontName='Helvetica', fontSize=6.5, fillColor=colors.HexColor('#475569')))
     
     # Plot reference percentile curves
-    mults = {5: 0.76, 10: 0.86, 90: 1.14, 95: 1.24}
+    mults = CENTILE_MULTS
     for c in centiles_list:
         pts = []
         for wk, v50 in sorted(ref_table.items()):
@@ -460,6 +537,7 @@ def generate_pdf(data: dict, output_path: str):
     story.append(section_banner("4. FETAL & MATERNAL DOPPLER ASSESSMENT", st))
     story.append(Spacer(1, 0.04 * inch))
     dop = data.get('doppler', {})
+    dop_ga = ga_weeks_from(data)
     lt_val   = dop.get('lt', '—')
     rt_val   = dop.get('rt', '—')
     mean_val = dop.get('mean') or dop.get('uta_pi_mean') or '—'
@@ -478,11 +556,11 @@ def generate_pdf(data: dict, output_path: str):
 
     dop_rows = [
         [Paragraph('<b>Vessel / Doppler Index</b>', st['bold10']), Paragraph('<b>Recorded Value / Waveform</b>', st['bold10']), Paragraph('<b>Reference Centile & Status</b>', st['bold10'])],
-        [Paragraph('Uterine Artery (Left / Right / Mean)', st['norm9']), Paragraph(f'Lt: <b>{lt_val}</b> | Rt: <b>{rt_val}</b> | Mean: <b>{mean_val}</b>', st['norm9']), Paragraph('<font color="#059669">Within reference interval</font>' if mean_val != '—' else '—', st['norm9'])],
-        [Paragraph('Umbilical Artery PI (UmA PI)', st['norm9']), Paragraph(f'<b>{uma_pi}</b>', st['norm9']), Paragraph('<font color="#059669">Normal (&lt;95th centile)</font>' if uma_pi != '—' else '—', st['norm9'])],
-        [Paragraph('Middle Cerebral Artery PI (MCA PI)', st['norm9']), Paragraph(f'<b>{mca_pi}</b>', st['norm9']), Paragraph('<font color="#059669">Normal (&gt;5th centile)</font>' if mca_pi != '—' else '—', st['norm9'])],
-        [Paragraph('Cerebroplacental Ratio (CPR = MCA/UmA)', st['norm9']), Paragraph(f'<b>{cpr_val}</b>', st['norm9']), Paragraph('<font color="#0055b8"><b>Normal CPR (&gt;1.08)</b></font>' if cpr_val != '—' else '—', st['norm9'])],
-        [Paragraph('<b>Ductus Venosus PIV & Waveform</b>', st['norm9']), Paragraph(f'PIV: <b>{dv_piv}</b> | Waveform: <b>{dv_wave}</b>', st['norm9']), Paragraph('<font color="#dc2626"><b>⚠ Abnormal A-wave</b></font>' if 'Reversed' in str(dv_wave) or 'Absent' in str(dv_wave) else '<font color="#059669"><b>Normal Positive A-wave</b></font>', st['norm9'])]
+        [Paragraph('Uterine Artery (Left / Right / Mean)', st['norm9']), Paragraph(f'Lt: <b>{lt_val}</b> | Rt: <b>{rt_val}</b> | Mean: <b>{mean_val}</b>', st['norm9']), Paragraph(doppler_status('uta_pi', mean_val, dop_ga), st['norm9'])],
+        [Paragraph('Umbilical Artery PI (UmA PI)', st['norm9']), Paragraph(f'<b>{uma_pi}</b>', st['norm9']), Paragraph(doppler_status('uma_pi', uma_pi, dop_ga), st['norm9'])],
+        [Paragraph('Middle Cerebral Artery PI (MCA PI)', st['norm9']), Paragraph(f'<b>{mca_pi}</b>', st['norm9']), Paragraph(doppler_status('mca_pi', mca_pi, dop_ga), st['norm9'])],
+        [Paragraph('Cerebroplacental Ratio (CPR = MCA/UmA)', st['norm9']), Paragraph(f'<b>{cpr_val}</b>', st['norm9']), Paragraph(doppler_status('cpr', cpr_val, dop_ga), st['norm9'])],
+        [Paragraph('<b>Ductus Venosus PIV & Waveform</b>', st['norm9']), Paragraph(f'PIV: <b>{dv_piv}</b> | Waveform: <b>{dv_wave}</b>', st['norm9']), Paragraph(('<font color="#dc2626"><b>⚠ Abnormal A-wave</b></font><br/>' if 'Reversed' in str(dv_wave) or 'Absent' in str(dv_wave) else '<font color="#059669">Positive A-wave</font><br/>') + doppler_status('dv_piv', dv_piv, dop_ga), st['norm9'])]
     ]
     t_dop = Table(dop_rows, colWidths=[2.3*inch, 2.5*inch, 2.4*inch])
     t_dop_style = [
@@ -596,7 +674,7 @@ def generate_pdf(data: dict, output_path: str):
             story.append(Spacer(1, 0.03 * inch))
             sm_rows = [[Paragraph('<b>Ultrasound Soft Marker</b>', st['bold10']), Paragraph('<b>Sonographic Finding</b>', st['bold10']), Paragraph('<b>Aneuploidy Modifier Status</b>', st['bold10'])]]
             for m_key, m_val in soft_markers.items():
-                is_abn = str(m_val).lower() not in ('normal', 'absent', 'not seen', 'no', 'present (normal)', 'normal length', 'normal (< 6mm)', 'normal (< 4mm)', 'three vessels present', 'normal layout')
+                is_abn = not soft_marker_is_normal(m_key, m_val)
                 stat = f'<font color="#dc2626"><b>⚠ {m_val} (LR+ increased)</b></font>' if is_abn else f'<font color="#059669">{m_val} (Normal / Unremarkable)</font>'
                 sm_rows.append([Paragraph(f'<b>{m_key}</b>', st['norm9']), Paragraph(str(m_val), st['norm9']), Paragraph(stat, st['norm9'])])
             t_sm = Table(sm_rows, colWidths=[2.5*inch, 2.3*inch, 2.4*inch])
