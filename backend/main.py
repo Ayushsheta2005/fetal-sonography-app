@@ -8,17 +8,9 @@ import tempfile
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
-SUPABASE_URL = os.getenv("SUPABASE_URL", "https://rchgoxrxdlcwltpszqnk.supabase.co")
-SUPABASE_KEY = os.getenv("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJjaGdveHJ4ZGxjd2x0cHN6cW5rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU3NzgxMzMsImV4cCI6MjEwMTM1NDEzM30.jxGcKafDPp4glkLQn0_7QLnlJh9fgVwzN7DRkCBVkWs")
+load_dotenv()  # must run before app.db reads SUPABASE_URL / SUPABASE_KEY
 
-try:
-    from supabase import create_client, Client
-    supabase: Optional[Client] = create_client(SUPABASE_URL, SUPABASE_KEY)
-except Exception as e:
-    print(f"Supabase init note: {e}")
-    supabase = None
-
+from app import db
 from app.engine.fmf import FMFEngine, FMFRiskEngine
 from app.engine.pdf_generator import generate_pdf
 
@@ -278,7 +270,7 @@ def make_pdf(data: ReportInput):
 
     # ── Archival into Supabase Postgres Database via PostgREST ──
     try:
-        import re, json, urllib.request
+        import re, json
         efw_val = None
         if data.biometry:
             for row in data.biometry:
@@ -299,13 +291,6 @@ def make_pdf(data: ReportInput):
 
         clean_payload = json.loads(json.dumps(payload, default=str))
 
-        db_url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/scan_reports"
-        db_headers = {
-            "apikey": SUPABASE_KEY,
-            "Authorization": f"Bearer {SUPABASE_KEY}",
-            "Content-Type": "application/json",
-            "Prefer": "return=representation"
-        }
         db_data = {
             "patient_id": data.patient_id or "ANONYMOUS",
             "patient_name": data.patient_name or "Anonymous Patient",
@@ -314,9 +299,9 @@ def make_pdf(data: ReportInput):
             "report_data": clean_payload
         }
 
-        req = urllib.request.Request(db_url, data=json.dumps(db_data).encode("utf-8"), headers=db_headers)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            print(f"✅ Archived scan report for patient {data.patient_id} (HTTP {resp.status})")
+        if db.ENABLED:
+            db.request("POST", "scan_reports", body=db_data, prefer="return=minimal")
+            print(f"✅ Archived scan report for patient {data.patient_id}")
     except Exception as err:
         print(f"⚠️ Supabase Archival Exception: {err}")
 
@@ -349,11 +334,12 @@ class CustomFindingInput(BaseModel):
 @app.get("/db/custom_findings/{category}")
 def get_custom_findings(category: str):
     """Universal fetch of shared clinic custom dropdown options."""
-    if not supabase: return {"options": {}}
+    if not db.ENABLED: return {"options": {}}
     try:
-        res = supabase.table("custom_findings").select("marker_key, option_text").eq("category", category).execute()
+        rows, _ = db.request("GET", "custom_findings", params={
+            "select": "marker_key,option_text", "category": f"eq.{category}"})
         grouped = {}
-        for row in res.data:
+        for row in rows or []:
             mk = row["marker_key"]
             val = row["option_text"]
             if mk not in grouped: grouped[mk] = []
@@ -365,13 +351,12 @@ def get_custom_findings(category: str):
 @app.post("/db/custom_findings")
 def add_custom_finding(data: CustomFindingInput):
     """Write a new custom option globally to cloud storage so all doctors see it."""
-    if not supabase: return {"status": "offline_mode"}
+    if not db.ENABLED: return {"status": "offline_mode"}
     try:
-        supabase.table("custom_findings").upsert({
-            "category": data.category,
-            "marker_key": data.marker_key,
-            "option_text": data.option_text
-        }, on_conflict="category,marker_key,option_text").execute()
+        db.request("POST", "custom_findings",
+                   params={"on_conflict": "category,marker_key,option_text"},
+                   body={"category": data.category, "marker_key": data.marker_key, "option_text": data.option_text},
+                   prefer="resolution=ignore-duplicates,return=minimal")
         return {"status": "success"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
@@ -379,13 +364,13 @@ def add_custom_finding(data: CustomFindingInput):
 @app.delete("/db/custom_findings")
 def remove_custom_finding(data: CustomFindingInput):
     """Remove a custom option globally."""
-    if not supabase: return {"status": "offline_mode"}
+    if not db.ENABLED: return {"status": "offline_mode"}
     try:
-        supabase.table("custom_findings").delete().match({
-            "category": data.category,
-            "marker_key": data.marker_key,
-            "option_text": data.option_text
-        }).execute()
+        db.request("DELETE", "custom_findings", params={
+            "category": f"eq.{data.category}",
+            "marker_key": f"eq.{data.marker_key}",
+            "option_text": f"eq.{data.option_text}",
+        })
         return {"status": "deleted"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
@@ -393,10 +378,12 @@ def remove_custom_finding(data: CustomFindingInput):
 @app.get("/db/reports")
 def get_recent_reports(limit: int = 50):
     """Retrieve recent clinical scan history from Postgres cloud archive."""
-    if not supabase: return {"reports": []}
+    if not db.ENABLED: return {"reports": []}
     try:
-        res = supabase.table("scan_reports").select("id, created_at, patient_id, patient_name, ga_days, efw_grams, report_data").order("created_at", desc=True).limit(limit).execute()
-        return {"reports": res.data}
+        rows, _ = db.request("GET", "scan_reports", params={
+            "select": "id,created_at,patient_id,patient_name,ga_days,efw_grams,report_data",
+            "order": "created_at.desc", "limit": str(limit)})
+        return {"reports": rows or []}
     except Exception as e:
         return {"reports": [], "error": str(e)}
 
