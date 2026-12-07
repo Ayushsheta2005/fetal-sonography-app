@@ -183,7 +183,6 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState<Page>('home')
   const [tab, setTab] = useState<'scan' | 'doppler' | 'risk'>('scan')
   const [riskSubTab, setRiskSubTab] = useState<'pe' | 'trisomy' | 'sga' | 'gdm' | 'preterm' | 'soft_markers'>('pe')
-  void setTab // consumed by scan-tab nav below
 
   // Patient details
   const [patient, setPatient] = useState({
@@ -741,6 +740,20 @@ export default function App() {
 
         {/* MIDDLE COLUMN — Biometry / Anatomy / Dopplers / Risk Engines */}
         <div>
+          {/* Scan sub-tabs: Biometry & Anatomy / Dopplers / Risk Engines */}
+          <div role="tablist" aria-label="Scan sections" style={{
+            display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12, padding: 6,
+            position: 'sticky', top: 64, zIndex: 20,
+            background: 'rgba(2,8,23,0.92)', backdropFilter: 'blur(8px)',
+            border: '1px solid rgba(51,65,85,0.6)', borderRadius: 10,
+          }}>
+            {(['scan', 'doppler', 'risk'] as const).map(t => (
+              <button key={t} type="button" role="tab" aria-selected={tab === t}
+                className={`nav-tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
+                {t === 'scan' ? '🔬 Biometry & Anatomy' : t === 'doppler' ? '💓 Dopplers' : '🛡️ Risk Engines'}
+              </button>
+            ))}
+          </div>
           {tab === 'scan' && <>
             <Section title="2. Fetal Biometry (FMF 50th Centile Defaults)" icon={Activity} rightElement={
               <button 
