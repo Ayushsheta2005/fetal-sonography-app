@@ -128,8 +128,9 @@ function Field({ label, value, onChange, type='text', placeholder='', unit='', e
 }
 
 // ─── Component: Section ──────────────────────────────────────────────────────
-function Section({ title, children, icon: Icon, rightElement }: any) {
-  const [open, setOpen] = useState(true)
+function Section({ title, children, icon: Icon, rightElement, defaultOpen = false }: any) {
+  // Collapsed by default; click the header (▼) to open.
+  const [open, setOpen] = useState<boolean>(!!defaultOpen)
   return (
     <div className="glass-card" style={{ marginBottom: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 16px', borderBottom: open ? '1px solid rgba(51,65,85,0.6)' : 'none' }}>
