@@ -397,6 +397,9 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem('fmf_print_prefs', JSON.stringify(printPrefs)) } catch {}
   }, [printPrefs])
+  // The saved scan this form is editing (opened from History, or already saved once
+  // this sitting). Generate PDF overwrites it while the Patient ID stays the same.
+  const [editing, setEditing] = useState<{ id: string; patientId: string; visitNo: number | null } | null>(null)
   const pr = (k: string) => printPrefs[k] ?? PRINT_DEFAULTS[k] ?? true
   const togglePrint = (k: string) => setPrintPrefs(p => ({ ...p, [k]: !(p[k] ?? PRINT_DEFAULTS[k] ?? true) }))
   const PT = (k: string, label?: string) => <PrintToggle on={pr(k)} onToggle={() => togglePrint(k)} label={label} />
@@ -597,6 +600,8 @@ export default function App() {
     setAnatomyChecked(nextState)
   }
 
+  const editingThis = !!editing && editing.patientId === patient.id
+
   const generatePdf = async () => {
     // Unmeasured rows only print the expected mean when the user opted in.
     const meanOr = (v: string, mean: any) => v ? `${v} MM` : (pr('bio.unmeasured_means') && mean ? `${mean} MM (Mean)` : '')
@@ -676,8 +681,12 @@ export default function App() {
         soft_markers: riskChecked['soft_markers'] !== false ? printedSoftMarkers : {},
         soft_marker_custom: softMarkerCustom,
         print: { ...PRINT_DEFAULTS, ...printPrefs },
-        summary, doctor_name: patient.refDoc, reg_no: sonologistIds.regNo, fmf_id: sonologistIds.fmfId
+        summary, doctor_name: patient.refDoc, reg_no: sonologistIds.regNo, fmf_id: sonologistIds.fmfId,
+        ...(editingThis ? { report_id: editing!.id, visit_no: editing!.visitNo } : {}),
       }, { responseType: 'blob' })
+      const savedId = res.headers['x-report-id'] as string | undefined
+      const visit = res.headers['x-visit-no'] as string | undefined
+      if (savedId) setEditing({ id: savedId, patientId: patient.id, visitNo: visit ? +visit : null })
       const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
       const a = document.createElement('a')
       a.href = url; a.download = `report_${patient.id}.pdf`; a.click()
@@ -766,8 +775,9 @@ export default function App() {
 
   // Load a saved scan (report_data from Supabase) back into the form.
   // Saving it again with Generate PDF creates a new archive entry; the old one stays.
-  const openSavedReport = (raw: Record<string, unknown>) => {
+  const openSavedReport = (raw: Record<string, unknown>, reportId: string) => {
     const d = raw as Record<string, any>
+    setEditing({ id: reportId, patientId: String(d.patient_id ?? ''), visitNo: typeof d.visit_no === 'number' ? d.visit_no : null })
     const str = (v: any) => (v == null ? '' : String(v))
     const wd = (v: any): [number, number] | null => {
       const m = str(v).match(/(\d+)\D+(\d+)/)
@@ -954,7 +964,13 @@ export default function App() {
 
         {/* MIDDLE COLUMN — Biometry / Anatomy / Dopplers / Risk Engines */}
         <div>
-          {/* Scan sub-tabs: Biometry & Anatomy / Dopplers / Risk Engines */}
+          {editingThis && (
+            <div style={{ marginBottom: 12, padding: '10px 14px', borderRadius: 10, background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', fontSize: 12, color: '#a7f3d0' }}>
+              <span>✏️ Editing saved scan{editing!.visitNo ? ` · Visit ${editing!.visitNo}` : ''} of <b>{patient.name || patient.id}</b>. "Update Saved PDF" will <b>overwrite</b> it.</span>
+              <button type="button" onClick={() => setEditing(null)} style={{ background: 'rgba(15,23,42,0.8)', border: '1px solid rgba(148,163,184,0.5)', color: '#e2e8f0', padding: '4px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600, cursor: 'pointer' }}>Save as new visit instead</button>
+            </div>
+          )}
+                    {/* Scan sub-tabs: Biometry & Anatomy / Dopplers / Risk Engines */}
           <div role="tablist" aria-label="Scan sections" style={{
             display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12, padding: 6,
             position: 'sticky', top: 64, zIndex: 20,
@@ -1911,7 +1927,7 @@ export default function App() {
                 </div>
               )}
               <button className="btn-success" style={{ width: '100%', justifyContent: 'center', padding: '12px 16px', fontSize: 14, fontWeight: 700 }} onClick={generatePdf}>
-                <Printer size={16} /> Generate Diagnostic PDF
+                <Printer size={16} /> {editingThis ? 'Update Saved PDF' : 'Generate Diagnostic PDF'}
               </button>
             </div>
           </Section>

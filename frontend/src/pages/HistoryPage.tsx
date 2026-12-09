@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import axios from 'axios'
 import { Search, Baby, FileText, Filter, ChevronLeft, ChevronRight, Download, RefreshCw, Calendar, X } from 'lucide-react'
 
@@ -19,6 +19,17 @@ interface Report {
 }
 
 const PAGE_SIZE = 10
+
+// Visit number: saved with the scan; for older scans, its order among this patient's scans.
+function makeVisitNo(reports: { id: string; patient_id: string; created_at: string; report_data?: Record<string, unknown> }[]) {
+  const order: Record<string, number> = {}
+  const byPatient: Record<string, typeof reports> = {}
+  reports.forEach(r => { (byPatient[r.patient_id] ||= []).push(r) })
+  Object.values(byPatient).forEach(list =>
+    [...list].sort((a, b) => a.created_at.localeCompare(b.created_at)).forEach((r, i) => { order[r.id] = i + 1 }))
+  return (r: { id: string; report_data?: Record<string, unknown> }) =>
+    (typeof r.report_data?.visit_no === 'number' ? r.report_data.visit_no as number : order[r.id] ?? null)
+}
 const FETCH_LIMIT = 200
 
 function gaLabel(days: number) {
@@ -30,7 +41,7 @@ function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-export default function HistoryPage({ onOpenInForm }: { onOpenInForm?: (data: Record<string, unknown>) => void }) {
+export default function HistoryPage({ onOpenInForm }: { onOpenInForm?: (data: Record<string, unknown>, reportId: string) => void }) {
   const [allReports, setAllReports] = useState<Report[]>([])
   const [loading, setLoading] = useState(true)
   const [searchQ, setSearchQ] = useState('')
@@ -90,6 +101,8 @@ export default function HistoryPage({ onOpenInForm }: { onOpenInForm?: (data: Re
     setSearchQ(''); setDateFilter('all'); setEfwFilter('all'); setGaMin(''); setGaMax(''); setPage(1)
   }
   const hasFilters = searchQ || dateFilter !== 'all' || efwFilter !== 'all' || gaMin || gaMax
+
+  const visitNo = useMemo(() => makeVisitNo(allReports), [allReports])
 
   const regenPdf = async (r: Report) => {
     if (!r.report_data) {
@@ -260,6 +273,7 @@ export default function HistoryPage({ onOpenInForm }: { onOpenInForm?: (data: Re
                     </div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                       <span style={{ fontSize: 11, color: '#64748b' }}>ID: {r.patient_id}</span>
+                      {visitNo(r) != null && <span style={{ fontSize: 10, fontWeight: 700, color: '#c084fc', background: 'rgba(168,85,247,0.15)', border: '1px solid rgba(168,85,247,0.4)', padding: '1px 7px', borderRadius: 10 }}>Visit {visitNo(r)}</span>}
                       <span style={{ fontSize: 11, color: '#475569' }}>·</span>
                       <span style={{ fontSize: 11, color: '#64748b' }}>GA: {gaLabel(r.ga_days)}</span>
                       <span style={{ fontSize: 11, color: '#475569' }}>·</span>
@@ -294,7 +308,7 @@ export default function HistoryPage({ onOpenInForm }: { onOpenInForm?: (data: Re
                     <button
                       type="button"
                       title="Load this scan into the New Scan form to edit and re-print"
-                      onClick={() => onOpenInForm(r.report_data!)}
+                      onClick={() => onOpenInForm(r.report_data!, r.id)}
                       style={{
                         display: 'flex', alignItems: 'center', gap: 6,
                         padding: '7px 14px', borderRadius: 8, fontSize: 11, fontWeight: 600, cursor: 'pointer',

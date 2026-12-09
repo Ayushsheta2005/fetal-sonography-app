@@ -433,6 +433,8 @@ def generate_pdf(data: dict, output_path: str):
     right = [('Date:', data.get('exam_date', ''))]
     if P('pt.lmp'):
         right += [('GA (LMP):', data.get('ga_lmp', '')), ('EDD (LMP):', data.get('edd_lmp', ''))]
+    if data.get('visit_no'):
+        right.insert(1, ('Visit No.:', f'<b>{data.get("visit_no")}</b>'))
     right.append(('GA (Scan):', f'<b>{data.get("ga_scan","")}</b>'))
     if P('pt.eddscan'):
         right.append(('EDD (Scan):', data.get('edd_scan', '')))

@@ -26,6 +26,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Report-Id", "X-Visit-No"],
 )
 
 # ─── Schemas ──────────────────────────────────────────────────────────────────
@@ -149,6 +150,9 @@ class ReportInput(BaseModel):
     soft_marker_custom: Optional[dict] = {}
     # Print / don't-print choices per PDF section and row, e.g. {"dop.uta": false}
     print: Optional[dict] = {}
+    # Set when re-saving a scan opened from History: that row is overwritten.
+    report_id: Optional[str] = None
+    visit_no: Optional[int] = None
     summary: Optional[str] = ""
     doctor_name: Optional[str] = ""
     reg_no: Optional[str] = ""
@@ -262,8 +266,17 @@ def make_pdf(data: ReportInput):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
         output_path = tmp.name
 
-    payload = data.model_dump()
+    # Visit number: kept when overwriting a saved scan, else 1 + earlier scans of this patient
+    visit_no = data.visit_no
+    if not data.report_id and db.ENABLED and data.patient_id:
+        try:
+            visit_no = db.count("scan_reports", {"patient_id": f"eq.{data.patient_id}"}) + 1
+        except Exception as err:
+            print(f"⚠️ Visit count failed: {err}")
+    payload = data.model_dump(exclude={"report_id"})
+    payload["visit_no"] = visit_no
     generate_pdf(payload, output_path)
+    saved_id = data.report_id
 
     # ── Archival into Supabase Postgres Database via PostgREST ──
     try:
@@ -297,15 +310,28 @@ def make_pdf(data: ReportInput):
         }
 
         if db.ENABLED:
-            db.request("POST", "scan_reports", body=db_data, prefer="return=minimal")
-            print(f"✅ Archived scan report for patient {data.patient_id}")
+            if data.report_id:
+                db.request("PATCH", "scan_reports", params={"id": f"eq.{data.report_id}"},
+                           body=db_data, prefer="return=minimal")
+                print(f"✅ Updated scan report {data.report_id} for patient {data.patient_id}")
+            else:
+                rows, _ = db.request("POST", "scan_reports", body=db_data, prefer="return=representation")
+                if rows:
+                    saved_id = rows[0].get("id")
+                print(f"✅ Archived scan report for patient {data.patient_id}")
     except Exception as err:
         print(f"⚠️ Supabase Archival Exception: {err}")
 
+    headers = {}
+    if saved_id is not None:
+        headers["X-Report-Id"] = str(saved_id)
+    if visit_no is not None:
+        headers["X-Visit-No"] = str(visit_no)
     return FileResponse(
         output_path,
         media_type="application/pdf",
-        filename=f"fetal_report_{data.patient_id}.pdf"
+        filename=f"fetal_report_{data.patient_id}.pdf",
+        headers=headers,
     )
 
 @app.post("/report/pdf/regenerate")
