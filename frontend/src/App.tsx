@@ -764,6 +764,73 @@ export default function App() {
     </Section>
   )
 
+  // Load a saved scan (report_data from Supabase) back into the form.
+  // Saving it again with Generate PDF creates a new archive entry; the old one stays.
+  const openSavedReport = (raw: Record<string, unknown>) => {
+    const d = raw as Record<string, any>
+    const str = (v: any) => (v == null ? '' : String(v))
+    const wd = (v: any): [number, number] | null => {
+      const m = str(v).match(/(\d+)\D+(\d+)/)
+      return m ? [+m[1], +m[2]] : null
+    }
+    const lmp = wd(d.ga_lmp)
+    let scan = wd(d.ga_scan)
+    if (!scan && d.ga_days) scan = [Math.floor(d.ga_days / 7), Math.round(d.ga_days % 7)]
+    const cm = d.custom_measures || {}
+    setPatient(p => ({
+      ...p,
+      name: str(d.patient_name), id: str(d.patient_id), refDoc: str(d.referring_doctor) || p.refDoc,
+      examDate: str(d.exam_date), eddLmp: str(d.edd_lmp), eddScan: str(d.edd_scan),
+      ...(lmp ? { gaWeeks: lmp[0], gaDays: lmp[1] } : {}),
+      ...(scan ? { gaWeeksScan: scan[0], gaDaysScan: scan[1] } : {}),
+      fhrBpm: cm.fhr ? +cm.fhr : p.fhrBpm,
+    }))
+    if (d.reg_no || d.fmf_id) setSonologistIds(s => ({ regNo: str(d.reg_no) || s.regNo, fmfId: str(d.fmf_id) || s.fmfId }))
+    setFetalDetails(f => ({
+      number: str(d.fetal_number) || f.number, cardiac: str(d.cardiac_activity) || f.cardiac,
+      presentation: str(d.presentation) || f.presentation, placenta: str(d.placenta) || f.placenta,
+      liquor: str(d.liquor) || f.liquor, afi: str(d.afi),
+    }))
+    setPlacentaExt({
+      dist: str(d.placenta_dist), myometrial: str(d.myometrial_interface) || 'yes',
+      cervixLength: str(d.cervix_length), cervixClosed: d.cervix_closed !== false,
+    })
+    // Biometry: only real measurements ("(Mean)" rows were never measured)
+    const nb = { bpd: '', hc: '', ac: '', fl: '', hl: '', crl: '' }
+    for (const row of (d.biometry || []) as any[]) {
+      const meas = str(row?.meas)
+      if (/mean/i.test(meas)) continue
+      const num = meas.match(/\d+(?:\.\d+)?/)?.[0]
+      const key = str(row?.param).toLowerCase().split(' ')[0] as keyof typeof nb
+      if (num && key in nb) nb[key] = num
+    }
+    setBm(nb)
+    const dp = d.doppler || {}
+    const dv = (v: any) => (v == null || v === '—' ? '' : String(v))
+    setDop(o => ({
+      utaLeft: dv(dp.lt), utaRight: dv(dp.rt), mcaPsv: dv(dp.mca_psv), umaPi: dv(dp.uma_pi),
+      mcaPi: dv(dp.mca_pi), dvPiv: dv(dp.dv_piv), dvWave: dv(dp.dv_waveform) || o.dvWave,
+    }))
+    setCustomMeasures({ lv: str(cm.lv), nt: str(cm.nt), cm: str(cm.cm) })
+    // Anatomy: items in the saved report keep their finding; others are unticked
+    const savedAnat = (d.anatomy || {}) as Record<string, string>
+    const na: Record<string, string> = {}, nc: Record<string, boolean> = {}
+    Object.entries(anatomyItems).forEach(([section, items]) => items.forEach(item => {
+      const k = `${section}:${item}`
+      const v = savedAnat[item.trim()]
+      if (v != null) na[k] = v
+      nc[k] = v != null
+    }))
+    setAnatomy(na); setAnatomyChecked(nc)
+    if (d.soft_markers && Object.keys(d.soft_markers).length) setSoftMarkers(m => ({ ...m, ...d.soft_markers }))
+    if (d.selected_graphs) setSelectedGraphs(g => ({ ...g, ...d.selected_graphs }))
+    if (d.print) setPrintPrefs(d.print)
+    setSummary(str(d.summary))
+    setTab('scan')
+    setCurrentPage('scan')
+    window.scrollTo(0, 0)
+  }
+
   if (currentPage === 'home') return (
     <>
       <NavBar currentPage={currentPage} onNavigate={setCurrentPage} />
@@ -774,7 +841,7 @@ export default function App() {
   if (currentPage === 'history') return (
     <>
       <NavBar currentPage={currentPage} onNavigate={setCurrentPage} />
-      <HistoryPage />
+      <HistoryPage onOpenInForm={openSavedReport} />
     </>
   )
 

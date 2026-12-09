@@ -30,7 +30,7 @@ function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-export default function HistoryPage() {
+export default function HistoryPage({ onOpenInForm }: { onOpenInForm?: (data: Record<string, unknown>) => void }) {
   const [allReports, setAllReports] = useState<Report[]>([])
   const [loading, setLoading] = useState(true)
   const [searchQ, setSearchQ] = useState('')
@@ -290,6 +290,20 @@ export default function HistoryPage() {
                       : <><Download size={12} /> Re-open PDF</>
                     }
                   </button>
+                  {onOpenInForm && r.report_data && (
+                    <button
+                      type="button"
+                      title="Load this scan into the New Scan form to edit and re-print"
+                      onClick={() => onOpenInForm(r.report_data!)}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 6,
+                        padding: '7px 14px', borderRadius: 8, fontSize: 11, fontWeight: 600, cursor: 'pointer',
+                        background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.4)', color: '#34d399',
+                      }}
+                    >
+                      ✏️ Open in form
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
