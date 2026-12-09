@@ -13,6 +13,8 @@ load_dotenv()  # must run before app.db reads SUPABASE_URL / SUPABASE_KEY
 from app import db
 from app.engine.fmf import FMFEngine, FMFRiskEngine
 from app.engine.pdf_generator import generate_pdf
+from app.engine.visits import compact_visit, same_pregnancy
+import re
 
 app = FastAPI(
     title="Fetal Sonography Reporting Platform",
@@ -150,6 +152,8 @@ class ReportInput(BaseModel):
     soft_marker_custom: Optional[dict] = {}
     # Print / don't-print choices per PDF section and row, e.g. {"dop.uta": false}
     print: Optional[dict] = {}
+    # Serial visits of the same pregnancy (compact values from /db/patients/{id}/visits)
+    prior_visits: Optional[list] = []
     # Set when re-saving a scan opened from History: that row is overwritten.
     report_id: Optional[str] = None
     visit_no: Optional[int] = None
@@ -268,7 +272,8 @@ def make_pdf(data: ReportInput):
 
     # Visit number: kept when overwriting a saved scan, else 1 + earlier scans of this patient
     visit_no = data.visit_no
-    if not data.report_id and db.ENABLED and data.patient_id:
+    # The app sends the visit number within this pregnancy; count all scans only as a fallback.
+    if not data.report_id and visit_no is None and db.ENABLED and data.patient_id:
         try:
             visit_no = db.count("scan_reports", {"patient_id": f"eq.{data.patient_id}"}) + 1
         except Exception as err:
@@ -409,6 +414,52 @@ def efw_classification(efw_g: Optional[float], ga_days: Optional[float]):
         return None, None
     centile = round(FMFEngine.get_centile(z), 1)
     return centile, ("SGA" if centile < 10 else "LGA" if centile > 90 else "AGA")
+
+@app.get("/db/patients/search")
+def search_patients(q: str = "", limit: int = 10):
+    """Returning-patient lookup by name or ID: one entry per patient ID."""
+    if not db.ENABLED: return {"patients": []}
+    term = re.sub(r"[^\w\s-]", "", q).strip()
+    if len(term) < 2: return {"patients": []}
+    try:
+        rows, _ = db.request("GET", "scan_reports", params={
+            "select": "patient_id,patient_name,created_at,report_data",
+            "or": f"(patient_name.ilike.*{term}*,patient_id.ilike.*{term}*)",
+            "order": "created_at.desc", "limit": "200"})
+    except db.DBError as e:
+        return {"patients": [], "error": str(e)}
+    out = {}
+    for r in rows or []:
+        pid = r.get("patient_id") or ""
+        if pid in out:
+            out[pid]["scans"] += 1
+            continue
+        rd = r.get("report_data") or {}
+        out[pid] = {
+            "patient_id": pid, "patient_name": r.get("patient_name"), "scans": 1,
+            "last_scan": r.get("created_at"),
+            "last": {k: rd.get(k) for k in ("referring_doctor", "edd_lmp", "edd_scan", "ga_lmp", "exam_date")},
+        }
+    return {"patients": list(out.values())[:limit]}
+
+@app.get("/db/patients/{patient_id}/visits")
+def patient_visits(patient_id: str, edd: str = ""):
+    """Archived scans of one patient as compact chartable values, oldest first.
+    `pregnancy` = the visits of the pregnancy with this EDD (default: the latest
+    scan's EDD), one per exam day; `dating_edd` = EDD set at that pregnancy's
+    first visit, which later visits should keep."""
+    if not db.ENABLED: return {"visits": []}
+    try:
+        rows, _ = db.request("GET", "scan_reports", params={
+            "select": "id,created_at,report_data", "patient_id": f"eq.{patient_id}",
+            "order": "created_at.asc", "limit": "500"})
+    except db.DBError as e:
+        return {"visits": [], "error": str(e)}
+    visits = [compact_visit(r.get("report_data"), r.get("created_at"), r.get("id")) for r in rows or []]
+    target = edd or (visits[-1].get("edd") if visits else "")
+    preg = same_pregnancy(visits, target) if visits else []
+    return {"visits": visits, "pregnancy": preg,
+            "dating_edd": next((v["edd"] for v in preg if v.get("edd")), "")}
 
 @app.get("/db/reports")
 def get_recent_reports(limit: int = 50):

@@ -20,15 +20,32 @@ interface Report {
 
 const PAGE_SIZE = 10
 
-// Visit number: saved with the scan; for older scans, its order among this patient's scans.
+// Visit number within a pregnancy: a patient's scans are grouped by EDD (within
+// 28 days = same pregnancy) and numbered by exam day, oldest first; a re-save on
+// the same day keeps the same number. Matches the visit number printed on the PDF.
+function parseDMY(s: unknown): number | null {
+  const m = String(s ?? '').match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/)
+  return m ? Date.UTC(+m[3], +m[2] - 1, +m[1]) : null
+}
 function makeVisitNo(reports: { id: string; patient_id: string; created_at: string; report_data?: Record<string, unknown> }[]) {
+  const DAY = 86400000
   const order: Record<string, number> = {}
   const byPatient: Record<string, typeof reports> = {}
   reports.forEach(r => { (byPatient[r.patient_id] ||= []).push(r) })
-  Object.values(byPatient).forEach(list =>
-    [...list].sort((a, b) => a.created_at.localeCompare(b.created_at)).forEach((r, i) => { order[r.id] = i + 1 }))
-  return (r: { id: string; report_data?: Record<string, unknown> }) =>
-    (typeof r.report_data?.visit_no === 'number' ? r.report_data.visit_no as number : order[r.id] ?? null)
+  Object.values(byPatient).forEach(list => {
+    const sorted = [...list].sort((a, b) => a.created_at.localeCompare(b.created_at))
+    const pregnancies: { edd: number | null; days: string[] }[] = []
+    sorted.forEach(r => {
+      const rd = r.report_data || {}
+      const edd = parseDMY(rd.edd_scan) ?? parseDMY(rd.edd_lmp)
+      const day = String(rd.exam_date || r.created_at.slice(0, 10))
+      let preg = pregnancies.find(p => p.edd != null && edd != null && Math.abs(p.edd - edd) <= 28 * DAY)
+      if (!preg) { preg = { edd, days: [] }; pregnancies.push(preg) }
+      if (!preg.days.includes(day)) preg.days.push(day)
+      order[r.id] = preg.days.indexOf(day) + 1
+    })
+  })
+  return (r: { id: string }) => order[r.id] ?? null
 }
 const FETCH_LIMIT = 200
 
@@ -274,6 +291,12 @@ export default function HistoryPage({ onOpenInForm }: { onOpenInForm?: (data: Re
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                       <span style={{ fontSize: 11, color: '#64748b' }}>ID: {r.patient_id}</span>
                       {visitNo(r) != null && <span style={{ fontSize: 10, fontWeight: 700, color: '#c084fc', background: 'rgba(168,85,247,0.15)', border: '1px solid rgba(168,85,247,0.4)', padding: '1px 7px', borderRadius: 10 }}>Visit {visitNo(r)}</span>}
+                      {allReports.filter(x => x.patient_id === r.patient_id).length > 1 && searchQ !== r.patient_id && (
+                        <button type="button" onClick={() => { setSearchQ(r.patient_id); setPage(1) }}
+                          style={{ fontSize: 10, color: '#38bdf8', background: 'transparent', border: 'none', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>
+                          See all {allReports.filter(x => x.patient_id === r.patient_id).length} scans
+                        </button>
+                      )}
                       <span style={{ fontSize: 11, color: '#475569' }}>·</span>
                       <span style={{ fontSize: 11, color: '#64748b' }}>GA: {gaLabel(r.ga_days)}</span>
                       <span style={{ fontSize: 11, color: '#475569' }}>·</span>

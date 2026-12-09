@@ -1,5 +1,6 @@
 import math, re
 from typing import Optional
+from app.engine.visits import parse_date, quartile, _num as vnum
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
 from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table,
@@ -144,7 +145,7 @@ def soft_marker_is_normal(marker: str, finding) -> bool:
     return v in ('no', 'normal') or v.startswith(NORMAL_SOFT_MARKER_PREFIXES)
 
 
-def build_growth_chart(param_key: str, title_str: str, patient_ga: float, patient_val: Optional[float], patient_crl: Optional[float] = None) -> Drawing:
+def build_growth_chart(param_key: str, title_str: str, patient_ga: float, patient_val: Optional[float], patient_crl: Optional[float] = None, history: Optional[list] = None) -> Drawing:
     """Generate authentic, aesthetic, compact FMF vector charts (252x144pt) for side-by-side display."""
     d = Drawing(252, 144)
     d.add(Rect(0, 0, 252, 144, fillColor=colors.HexColor('#ffffff'), strokeColor=colors.HexColor('#cbd5e1'), strokeWidth=1, rx=6, ry=6))
@@ -158,7 +159,7 @@ def build_growth_chart(param_key: str, title_str: str, patient_ga: float, patien
     x_label = "CRL (mm)" if is_nt else "Gestational age (w)"
     
     # Header title & centile legend subtitle
-    d.add(String(10, 128, f"📈 {title_str}", fontName='Helvetica-Bold', fontSize=8.5, fillColor=colors.HexColor('#0055b8')))
+    d.add(String(10, 128, f"{title_str}", fontName='Helvetica-Bold', fontSize=8.5, fillColor=colors.HexColor('#0055b8')))
     
     ref_map = REF_MAP
     
@@ -210,15 +211,29 @@ def build_growth_chart(param_key: str, title_str: str, patient_ga: float, patien
     d.add(PolyLine(pts_50, strokeColor=colors.HexColor('#0284c7'), strokeWidth=1.4))
     d.add(String(x_max + 2, get_y(ref_table[max(ref_table.keys())]) - 2.5, "50th", fontName='Helvetica-Bold', fontSize=6.5, fillColor=colors.HexColor('#0284c7')))
     
-    # Plot Red Patient Dot & clean card footer banner
+    # Earlier visits of this pregnancy: grey dots joined by a line up to today's red dot
     plot_x_val = patient_crl if (is_nt and patient_crl and patient_crl > 0) else patient_ga
+    hist = sorted((g, v) for g, v in (history or []) if g and v and g > 0 and v > 0) if not is_nt else []
+    if hist:
+        line_pts = []
+        for g, v in hist:
+            line_pts.extend([get_x(g), get_y(v)])
+        if patient_val is not None and patient_val > 0 and plot_x_val > 0:
+            line_pts.extend([get_x(plot_x_val), get_y(patient_val)])
+        if len(line_pts) >= 4:
+            d.add(PolyLine(line_pts, strokeColor=colors.HexColor('#7c3aed'), strokeWidth=1.2))
+        for i, (g, v) in enumerate(hist, start=1):
+            d.add(Circle(get_x(g), get_y(v), 2.8, fillColor=colors.HexColor('#7c3aed'), strokeColor=colors.white, strokeWidth=0.8))
+            d.add(String(get_x(g) - 2, get_y(v) + 4, str(i), fontName='Helvetica-Bold', fontSize=5.5, fillColor=colors.HexColor('#7c3aed')))
+
+    # Today's visit: red dot & footer banner
     if patient_val is not None and patient_val > 0 and plot_x_val > 0:
         px = get_x(plot_x_val)
         py = get_y(patient_val)
         d.add(Circle(px, py, 3.5, fillColor=colors.HexColor('#dc2626'), strokeColor=colors.white, strokeWidth=1.0))
         
-        annot_str = f"🔴 Patient: {round(patient_val, 2)} {unit} at {round(plot_x_val, 1)}{'mm' if is_nt else 'w'}"
-        d.add(String(10, 4, annot_str, fontName='Helvetica-Bold', fontSize=7.5, fillColor=colors.HexColor('#dc2626')))
+        annot_str = f"Today: {round(patient_val, 2)} {unit} at {round(plot_x_val, 1)}{'mm' if is_nt else 'w'}" + (f"   |   earlier visits 1-{len(hist)} in purple" if hist else "")
+        d.add(String(10, 4, annot_str, fontName='Helvetica-Bold', fontSize=6.5 if hist else 7.5, fillColor=colors.HexColor('#dc2626')))
         
     return d
 
@@ -421,6 +436,16 @@ def generate_pdf(data: dict, output_path: str):
     def has(v) -> bool:
         return v not in (None, '', '—', '-') and str(v).strip() not in ('', '—', 'None', 'nan')
 
+    # Earlier visits of this pregnancy (oldest first), excluding today's exam date
+    today = parse_date(data.get('exam_date'))
+    prior = [v for v in (data.get('prior_visits') or []) if isinstance(v, dict)
+             and not (today and parse_date(v.get('exam_date')) == today)]
+
+    def history(key: str):
+        if not P('trend.prior'):
+            return None
+        return [(v['ga_days'] / 7.0, v[key]) for v in prior if v.get('ga_days') and v.get(key)]
+
     TICK = '<font name="ZapfDingbats" color="#059669" size=10>4</font> &nbsp;'
     CROSS = '<font name="ZapfDingbats" color="#dc2626" size=10>8</font> &nbsp;'
 
@@ -530,6 +555,55 @@ def generate_pdf(data: dict, output_path: str):
                 t_bm_style.append(('BACKGROUND', (0, r_idx), (-1, r_idx), LIGHT_BG))
         t_bm.setStyle(TableStyle(t_bm_style))
         story.append(t_bm)
+        story.append(Spacer(1, 0.16 * inch))
+
+    # ── SERIAL GROWTH TREND (earlier visits of this pregnancy + today) ──────
+    if prior and P('sec.trend'):
+        def bio_val(param, field):
+            row = next((r for r in biometry if str(r.get('param', '')).upper() == param), None)
+            return vnum(row.get(field)) if row else None
+        cur = {'exam_date': data.get('exam_date', ''), 'ga_days': _num(data.get('ga_days')),
+               'efw': bio_val('EFW', 'meas'), 'efw_p': bio_val('EFW', 'perc'), 'ac_p': bio_val('AC', 'perc')}
+        series = prior + [cur]
+        head = ['Visit', 'Date', 'GA', 'EFW (g)', 'EFW centile', 'AC centile', 'Growth since last']
+        t_rows = [[Paragraph(f'<b>{h}</b>', st['bold10']) for h in head]]
+        alerts = []
+        for i, v in enumerate(series):
+            ga = v.get('ga_days')
+            ga_txt = f"{int(ga // 7)}w {int(round(ga % 7))}d" if ga else '—'
+            efw, efw_p, ac_p = v.get('efw'), v.get('efw_p'), v.get('ac_p')
+            growth = '—'
+            if i > 0:
+                pv = series[i - 1]
+                d1, d0 = parse_date(v.get('exam_date')), parse_date(pv.get('exam_date'))
+                days = (d1 - d0).days if d1 and d0 else ((ga - pv['ga_days']) if ga and pv.get('ga_days') else None)
+                if efw and pv.get('efw') and days and days > 0:
+                    growth = f"{int(round((efw - pv['efw']) / days))} g/day over {days} d"
+                for lbl, key in (('EFW', 'efw_p'), ('AC', 'ac_p')):
+                    q0, q1 = quartile(pv.get(key)), quartile(v.get(key))
+                    if q0 is not None and q1 is not None and q0 - q1 >= 2:
+                        alerts.append(f"{lbl} centile fell from {pv[key]:.0f} to {v[key]:.0f} (visit {i} to {i + 1}), "
+                                      "crossing 2 or more quartiles: assess for fetal growth restriction.")
+            def cen(p):
+                if p is None: return '—'
+                return f'<font color="#dc2626"><b>{p:.0f}</b></font>' if p < 10 or p > 90 else f'{p:.0f}'
+            is_today = i == len(series) - 1
+            cells = [f'<b>{i + 1}{" (today)" if is_today else ""}</b>', v.get('exam_date') or '—', ga_txt,
+                     f'{efw:.0f}' if efw else '—', cen(efw_p), cen(ac_p), growth]
+            t_rows.append([Paragraph(c, st['norm9']) for c in cells])
+        story.append(banner("SERIAL GROWTH TREND (THIS PREGNANCY)"))
+        story.append(Spacer(1, 0.04 * inch))
+        t_tr = Table(t_rows, colWidths=[0.85*inch, 0.95*inch, 0.75*inch, 0.8*inch, 0.95*inch, 0.95*inch, 1.95*inch])
+        t_tr_style = [('BACKGROUND', (0, 0), (-1, 0), HEADER_BG), ('GRID', (0, 0), (-1, -1), 0.5, BORDER_COLOR),
+                      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('TOPPADDING', (0, 0), (-1, -1), 4),
+                      ('BOTTOMPADDING', (0, 0), (-1, -1), 4), ('LEFTPADDING', (0, 0), (-1, -1), 5),
+                      ('BACKGROUND', (0, len(t_rows) - 1), (-1, len(t_rows) - 1), LIGHT_BG)]
+        t_tr.setStyle(TableStyle(t_tr_style))
+        story.append(t_tr)
+        if alerts:
+            story.append(Spacer(1, 0.05 * inch))
+            for a in alerts:
+                story.append(Paragraph(f'<font color="#dc2626"><b>Alert:</b> {a}</font>', st['norm9']))
         story.append(Spacer(1, 0.16 * inch))
 
     # ── FETAL ANATOMY CHECKLIST ──────────────────────────────────────────────
@@ -728,7 +802,7 @@ def generate_pdf(data: dict, output_path: str):
             patient_vals[p_key] = _num(v)
 
     dop_graph_keys = {'uma_pi': 'Umbilical Artery PI (UmA PI)', 'mca_pi': 'Middle Cerebral Artery PI (MCA PI)', 'cpr': 'Cerebroplacental Ratio (CPR)', 'uta_pi': 'Mean Uterine Artery PI (UtA PI)', 'dv_piv': 'Ductus Venosus PIV (DV PIV)'}
-    dop_drawings = [build_growth_chart(k, t, patient_ga, patient_vals[k])
+    dop_drawings = [build_growth_chart(k, t, patient_ga, patient_vals[k], history=history(k))
                     for k, t in dop_graph_keys.items()
                     if k in printed_dop and selected_graphs.get(k) is not False and k in patient_vals]
 
@@ -797,7 +871,7 @@ def generate_pdf(data: dict, output_path: str):
 
     # ── FETAL GROWTH ASSESSMENT (charts for measured parameters) ─────────────
     growth_keys = {'bpd': 'Biparietal Diameter (BPD)', 'hc': 'Head Circumference (HC)', 'ac': 'Abdominal Circumference (AC)', 'fl': 'Femur Length (FL)', 'efw': 'Estimated Fetal Weight (EFW)'}
-    growth_drawings = [build_growth_chart(k, t, patient_ga, patient_vals[k])
+    growth_drawings = [build_growth_chart(k, t, patient_ga, patient_vals[k], history=history(k))
                        for k, t in growth_keys.items()
                        if selected_graphs.get(k) is not False and k in patient_vals] if P('sec.biometry') else []
     growth_table_rows = []

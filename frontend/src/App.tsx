@@ -106,7 +106,7 @@ const DEFAULT_ANATOMY_ITEMS: Record<string, string[]> = {
 }
 
 // ─── Component: Input Field ───────────────────────────────────────────────────
-function Field({ label, value, onChange, type='text', placeholder='', unit='', extra }: any) {
+function Field({ label, value, onChange, type='text', placeholder='', unit='', extra, onBlur }: any) {
   return (
     <div style={{ marginBottom: 12 }}>
       <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, fontWeight: 600, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>
@@ -119,6 +119,7 @@ function Field({ label, value, onChange, type='text', placeholder='', unit='', e
           value={value}
           placeholder={placeholder}
           onChange={e => onChange(e.target.value)}
+          onBlur={onBlur}
           style={{ flex: 1 }}
         />
         {unit && <span style={{ fontSize: 11, color: '#64748b', minWidth: 24 }}>{unit}</span>}
@@ -153,6 +154,17 @@ function Section({ title, children, icon: Icon, rightElement, defaultOpen = fals
 // ─── Component: Print toggle (controls what goes into the PDF) ───────────────
 // Keys not in printPrefs fall back to PRINT_DEFAULTS, then to "printed".
 // Keep PRINT_DEFAULTS in sync with print_on() defaults in backend pdf_generator.py.
+function parseDDMMYYYY(s: string): Date | null {
+  const m = String(s || '').trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/)
+  if (!m) return null
+  const d = new Date(Date.UTC(+m[3], +m[2] - 1, +m[1]))
+  return isNaN(d.getTime()) ? null : d
+}
+function todayDDMMYYYY() {
+  const t = new Date()
+  return `${String(t.getDate()).padStart(2, '0')}/${String(t.getMonth() + 1).padStart(2, '0')}/${t.getFullYear()}`
+}
+
 const PRINT_DEFAULTS: Record<string, boolean> = {
   'bio.unmeasured_means': false,  // don't print expected means as if measured
   'growth.table': false,          // duplicate biometry table in the growth section
@@ -403,6 +415,78 @@ export default function App() {
   const pr = (k: string) => printPrefs[k] ?? PRINT_DEFAULTS[k] ?? true
   const togglePrint = (k: string) => setPrintPrefs(p => ({ ...p, [k]: !(p[k] ?? PRINT_DEFAULTS[k] ?? true) }))
   const PT = (k: string, label?: string) => <PrintToggle on={pr(k)} onToggle={() => togglePrint(k)} label={label} />
+  // ─── Serial visits (same patient, same pregnancy) ─────────────────────────
+  const [priorVisits, setPriorVisits] = useState<any[]>([])
+  const [datingLocked, setDatingLocked] = useState(false)   // GA follows the EDD fixed at the first scan
+  const [firstVisitEdd, setFirstVisitEdd] = useState('')
+  const [patientQuery, setPatientQuery] = useState('')
+  const [patientHits, setPatientHits] = useState<any[]>([])
+  const [visitsChecked, setVisitsChecked] = useState(false)   // earlier visits looked up for this patient ID
+  const visitsBefore = priorVisits.filter(v => v.exam_date !== patient.examDate)
+  const visitNumber = visitsBefore.length + 1
+
+  useEffect(() => {
+    const q = patientQuery.trim()
+    if (q.length < 2) { setPatientHits([]); return }
+    const t = setTimeout(() => {
+      axios.get(`${API}/db/patients/search`, { params: { q } })
+        .then(res => setPatientHits(res.data?.patients || [])).catch(() => setPatientHits([]))
+    }, 300)
+    return () => clearTimeout(t)
+  }, [patientQuery])
+
+  // Load earlier visits of this patient's current pregnancy (by EDD).
+  const linkVisits = async (pid: string, edd: string, applyDating: boolean) => {
+    if (!pid) return
+    try {
+      const res = await axios.get(`${API}/db/patients/${encodeURIComponent(pid)}/visits`, { params: edd ? { edd } : {} })
+      const preg: any[] = res.data?.pregnancy || []
+      setPriorVisits(preg)
+      setVisitsChecked(true)
+      setFirstVisitEdd(res.data?.dating_edd || '')
+      if (applyDating && res.data?.dating_edd) {
+        setPatient(p => ({ ...p, eddScan: res.data.dating_edd }))
+        setDatingLocked(true)
+      }
+    } catch { /* offline: keep going without history */ }
+  }
+
+  const pickReturningPatient = (hit: any) => {
+    const last = hit.last || {}
+    setPatient(p => ({
+      ...p, name: hit.patient_name || '', id: hit.patient_id || '',
+      refDoc: last.referring_doctor || p.refDoc,
+      eddLmp: last.edd_lmp || p.eddLmp, eddScan: last.edd_scan || last.edd_lmp || p.eddScan,
+      examDate: todayDDMMYYYY(),
+    }))
+    setPatientQuery(''); setPatientHits([])
+    linkVisits(hit.patient_id, last.edd_scan || last.edd_lmp || '', true)
+  }
+
+  const unlinkVisits = () => { setPriorVisits([]); setDatingLocked(false); setFirstVisitEdd(''); setVisitsChecked(true) }
+
+  // Fixed dating: GA at this scan = 280 days − (EDD − exam date)
+  useEffect(() => {
+    if (!datingLocked) return
+    const edd = parseDDMMYYYY(patient.eddScan), exam = parseDDMMYYYY(patient.examDate)
+    if (!edd || !exam) return
+    const ga = 280 - Math.round((edd.getTime() - exam.getTime()) / 86400000)
+    if (ga < 35 || ga > 310) return
+    const w = Math.floor(ga / 7), d = ga % 7
+    setPatient(p => (p.gaWeeksScan === w && p.gaDaysScan === d ? p : { ...p, gaWeeksScan: w, gaDaysScan: d }))
+  }, [datingLocked, patient.eddScan, patient.examDate])
+
+  // GA by LMP follows the EDD by LMP for a returning patient as well
+  useEffect(() => {
+    if (!datingLocked) return
+    const edd = parseDDMMYYYY(patient.eddLmp), exam = parseDDMMYYYY(patient.examDate)
+    if (!edd || !exam) return
+    const ga = 280 - Math.round((edd.getTime() - exam.getTime()) / 86400000)
+    if (ga < 35 || ga > 310) return
+    const w = Math.floor(ga / 7), d = ga % 7
+    setPatient(p => (p.gaWeeks === w && p.gaDays === d ? p : { ...p, gaWeeks: w, gaDays: d }))
+  }, [datingLocked, patient.eddLmp, patient.examDate])
+
   const hiddenCount = Object.entries(printPrefs).filter(([k, v]) => v !== (PRINT_DEFAULTS[k] ?? true)).length
 
   // Persistent Custom Soft Markers (Saved per clinical item in localStorage)
@@ -681,6 +765,8 @@ export default function App() {
         soft_markers: riskChecked['soft_markers'] !== false ? printedSoftMarkers : {},
         soft_marker_custom: softMarkerCustom,
         print: { ...PRINT_DEFAULTS, ...printPrefs },
+        prior_visits: visitsBefore,
+        ...(visitsChecked && !editingThis ? { visit_no: visitNumber } : {}),
         summary, doctor_name: patient.refDoc, reg_no: sonologistIds.regNo, fmf_id: sonologistIds.fmfId,
         ...(editingThis ? { report_id: editing!.id, visit_no: editing!.visitNo } : {}),
       }, { responseType: 'blob' })
@@ -835,6 +921,8 @@ export default function App() {
     if (d.soft_markers && Object.keys(d.soft_markers).length) setSoftMarkers(m => ({ ...m, ...d.soft_markers }))
     if (d.selected_graphs) setSelectedGraphs(g => ({ ...g, ...d.selected_graphs }))
     if (d.print) setPrintPrefs(d.print)
+    setPriorVisits(Array.isArray(d.prior_visits) ? d.prior_visits : [])
+    setDatingLocked(false)
     setSummary(str(d.summary))
     setTab('scan')
     setCurrentPage('scan')
@@ -866,9 +954,57 @@ export default function App() {
 
         {/* LEFT COLUMN — Patient + Fetal Details */}
         <div>
+          {/* Returning patient: search, visit number, earlier visits */}
+          <div className="glass-card" style={{ marginBottom: 12, padding: '10px 14px', position: 'relative' }}>
+            <input
+              className="fmf-input"
+              placeholder="🔍 Returning patient? Search name or ID"
+              value={patientQuery}
+              onChange={e => setPatientQuery(e.target.value)}
+              style={{ fontSize: 13 }}
+            />
+            {patientHits.length > 0 && (
+              <div style={{ position: 'absolute', left: 14, right: 14, top: 52, zIndex: 50, background: '#0f172a', border: '1px solid #38bdf8', borderRadius: 8, maxHeight: 260, overflowY: 'auto', boxShadow: '0 8px 30px rgba(0,0,0,0.6)' }}>
+                {patientHits.map(h => (
+                  <button key={h.patient_id} type="button" onClick={() => pickReturningPatient(h)}
+                    style={{ display: 'block', width: '100%', textAlign: 'left', padding: '8px 12px', background: 'transparent', border: 'none', borderBottom: '1px solid rgba(51,65,85,0.6)', color: '#e2e8f0', cursor: 'pointer' }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>{h.patient_name}</div>
+                    <div style={{ fontSize: 11, color: '#94a3b8' }}>ID {h.patient_id} · {h.scans} scan{h.scans === 1 ? '' : 's'} · last {String(h.last_scan || '').slice(0, 10)}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {visitsBefore.length > 0 && (
+              <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: 'rgba(124,58,237,0.12)', border: '1px solid rgba(124,58,237,0.4)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 13, fontWeight: 800, color: '#c4b5fd' }}>Visit {visitNumber} of this pregnancy</span>
+                  <button type="button" onClick={unlinkVisits} title="Treat as first visit / different pregnancy"
+                    style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: 11, cursor: 'pointer', textDecoration: 'underline' }}>Unlink</button>
+                </div>
+                <div style={{ fontSize: 11, color: '#cbd5e1', margin: '4px 0 6px' }}>
+                  Earlier: {visitsBefore.map((v, i) => `${i + 1}) ${v.exam_date || String(v.created_at || '').slice(0, 10)}${v.efw ? ` · ${Math.round(v.efw)} g` : ''}`).join('  ')}
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {PT('trend.prior', 'Earlier visits on charts')}{PT('sec.trend', 'Growth trend table')}
+                </div>
+                {datingLocked ? (
+                  <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
+                    📅 GA is calculated from the EDD fixed at the first scan ({patient.eddScan}).{' '}
+                    <button type="button" onClick={() => setDatingLocked(false)} style={{ background: 'transparent', border: 'none', color: '#38bdf8', fontSize: 11, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>Enter GA manually</button>
+                  </div>
+                ) : firstVisitEdd && (
+                  <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
+                    📅 EDD at first scan: {firstVisitEdd}.{' '}
+                    <button type="button" onClick={() => { setPatient(p => ({ ...p, eddScan: firstVisitEdd })); setDatingLocked(true) }} style={{ background: 'transparent', border: 'none', color: '#38bdf8', fontSize: 11, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>Keep that dating</button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <Section title="Patient Details" icon={User}>
             <Field label="Patient Name" value={patient.name} onChange={(v:string) => setPatient(p => ({...p, name: v}))} />
-            <Field label="Patient ID" value={patient.id} onChange={(v:string) => setPatient(p => ({...p, id: v}))} />
+            <Field label="Patient ID" value={patient.id} onChange={(v:string) => { setPatient(p => ({...p, id: v})); if (priorVisits.length || visitsChecked) { setPriorVisits([]); setVisitsChecked(false); setDatingLocked(false); setFirstVisitEdd('') } }} onBlur={() => { if (!visitsChecked && patient.id.trim().length >= 3) linkVisits(patient.id.trim(), patient.eddScan, false) }} />
             <Field label="Referring Doctor" value={patient.refDoc} onChange={(v:string) => setPatient(p => ({...p, refDoc: v}))} extra={PT('pt.refdoc')} />
             <Field label="Exam Date" value={patient.examDate} onChange={(v:string) => setPatient(p => ({...p, examDate: v}))} />
           </Section>
@@ -1919,7 +2055,11 @@ export default function App() {
             <Field label="Doctor Name" value={patient.refDoc} onChange={(v:string)=>setPatient(p=>({...p, refDoc:v}))} />
             <Field label="Registration Number" value={sonologistIds.regNo} onChange={(v:string)=>setSonologistIds(s=>({...s, regNo:v}))} />
             <Field label="FMF Certified ID" value={sonologistIds.fmfId} onChange={(v:string)=>setSonologistIds(s=>({...s, fmfId:v}))} />
-            <div style={{ marginTop: 16 }}>
+          </Section>
+
+          {/* Always visible (sections start collapsed) */}
+          <div className="glass-card" style={{ padding: '12px 14px', marginBottom: 12 }}>
+            <div>
               {hiddenCount > 0 && (
                 <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <span>🖨 {hiddenCount} print {hiddenCount === 1 ? 'choice' : 'choices'} changed from default</span>
@@ -1930,7 +2070,7 @@ export default function App() {
                 <Printer size={16} /> {editingThis ? 'Update Saved PDF' : 'Generate Diagnostic PDF'}
               </button>
             </div>
-          </Section>
+          </div>
         </div>
       </div>
       </div>
