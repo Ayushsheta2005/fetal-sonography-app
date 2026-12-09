@@ -203,3 +203,27 @@ body {
   letter-spacing: 0.07em;
   margin-bottom: 4px;
 }
+
+
+/* ── Phone & tablet layout ─────────────────────────────────────────────── */
+.nav-short { display: none; }
+
+@media (max-width: 1100px) {
+  /* Scan page: stack Patient/Fetal, then Biometry…Risk, then charts + Generate PDF */
+  .scan-grid { grid-template-columns: minmax(0, 1fr) !important; padding: 12px !important; }
+}
+
+@media (max-width: 640px) {
+  .app-nav { padding: 0 10px !important; }
+  .nav-brand-text { display: none; }
+  .nav-full { display: none; }
+  .nav-short { display: inline; }
+  .nav-btn { padding: 7px 10px !important; }
+
+  /* Every multi-column form grid inside the scan page becomes one column */
+  .scan-grid div[style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
+  .scan-grid [style*="min-width: 240px"], .scan-grid [style*="min-width: 220px"] { min-width: 0 !important; }
+  .scan-grid input, .scan-grid select, .scan-grid textarea { max-width: 100%; font-size: 16px; } /* 16px stops iOS zoom-on-focus */
+  .scan-grid [role="tablist"] { top: 60px !important; }
+  .scan-grid [role="tablist"] .nav-tab { flex: 1 1 auto; font-size: 12px; padding: 8px 6px; }
+}

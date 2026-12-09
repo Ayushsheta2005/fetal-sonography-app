@@ -709,7 +709,7 @@ export default function App() {
           const defaultOpts = ['Normal / Present', 'Normal (< 6mm)', 'Absent', 'Normal length', 'Three vessels present', 'Normal layout', 'Normal / Absent']
           const allOpts = Array.from(new Set([mVal, ...defaultOpts, ...customOpts]))
           return (
-            <div key={mKey} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '10px 14px', background: 'rgba(15,23,42,0.6)', borderRadius: 8, border: '1px solid rgba(51,65,85,0.4)' }}>
+            <div key={mKey} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '10px 14px', background: 'rgba(15,23,42,0.6)', borderRadius: 8, border: '1px solid rgba(51,65,85,0.4)' }}>
               <span style={{ fontSize: 13, fontWeight: 600, color: pr(`sm.${mKey}`) ? '#e2e8f0' : '#64748b', minWidth: '220px', display: 'flex', alignItems: 'center', gap: 8 }}>{PT(`sm.${mKey}`)}{mKey}</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'flex-end' }}>
                 {addingSoftMarkerKey === mKey ? (
@@ -852,7 +852,7 @@ export default function App() {
       <div style={{ minHeight: 'calc(100vh - 56px)', background: 'linear-gradient(135deg, #0a0f1e 0%, #0f172a 50%, #0a0f1e 100%)' }}>
 
 
-      <div style={{ maxWidth: 1400, margin: '0 auto', padding: '20px 24px', display: 'grid', gridTemplateColumns: '340px 1fr 280px', gap: 16 }}>
+      <div className="scan-grid" style={{ maxWidth: 1400, margin: '0 auto', padding: '20px 24px', display: 'grid', gridTemplateColumns: '340px 1fr 280px', gap: 16 }}>
 
         {/* LEFT COLUMN — Patient + Fetal Details */}
         <div>
@@ -1129,7 +1129,7 @@ export default function App() {
 
                       return (
                         <div key={item} style={{ 
-                          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                          display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
                           padding: '8px 12px', borderRadius: 8, 
                           background: isChecked ? (isAbn ? 'rgba(239, 68, 68, 0.12)' : isNotSeen ? 'rgba(245, 158, 11, 0.1)' : isCustom ? 'rgba(14, 165, 233, 0.1)' : 'rgba(15, 23, 42, 0.6)') : 'rgba(15, 23, 42, 0.25)',
                           border: `1px solid ${isChecked ? (isAbn ? 'rgba(239, 68, 68, 0.4)' : isNotSeen ? 'rgba(245, 158, 11, 0.3)' : isCustom ? 'rgba(14, 165, 233, 0.4)' : 'rgba(51, 65, 85, 0.6)') : 'transparent'}`,

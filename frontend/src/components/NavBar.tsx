@@ -15,7 +15,7 @@ export default function NavBar({ currentPage, onNavigate }: NavBarProps) {
   ]
 
   return (
-    <nav style={{
+    <nav className="app-nav" style={{
       position: 'sticky', top: 0, zIndex: 100,
       background: 'rgba(8, 12, 24, 0.97)',
       backdropFilter: 'blur(20px)',
@@ -34,7 +34,7 @@ export default function NavBar({ currentPage, onNavigate }: NavBarProps) {
         }}>
           <Baby size={18} color="white" />
         </div>
-        <div>
+        <div className="nav-brand-text">
           <div style={{ fontSize: 13, fontWeight: 800, color: '#f1f5f9', letterSpacing: '-0.3px' }}>
             Fetal Diagnostic Platform
           </div>
@@ -53,6 +53,7 @@ export default function NavBar({ currentPage, onNavigate }: NavBarProps) {
               key={page}
               type="button"
               onClick={() => onNavigate(page)}
+              className="nav-btn"
               style={{
                 display: 'flex', alignItems: 'center', gap: 6,
                 padding: '7px 14px', borderRadius: 8, fontSize: 12, fontWeight: 600,
@@ -66,8 +67,8 @@ export default function NavBar({ currentPage, onNavigate }: NavBarProps) {
               }}
             >
               {icon}
-              <span style={{ display: 'none' }} className="nav-label">{label}</span>
-              <span>{label}</span>
+              <span className="nav-full">{label}</span>
+              <span className="nav-short">{page === 'home' ? 'Home' : page === 'scan' ? 'Scan' : 'History'}</span>
             </button>
           )
         })}
